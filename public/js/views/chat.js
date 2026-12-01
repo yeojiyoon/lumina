@@ -8,7 +8,7 @@
 import * as store from '../store.js';
 import { icon, avatarHTML, toast, popupMenu, confirmDialog, copyText, autoGrow, modal } from '../ui.js';
 import { esc, formatTime, uid } from '../utils.js';
-import { renderMarkdown } from '../markdown.js';
+import { renderMarkdown, renderNarration } from '../markdown.js';
 import { buildPrompt, stripNamePrefix } from '../prompt.js';
 import { generate, resolveModel, LLMError } from '../llm.js';
 import { maybeAutoSummarize } from '../memory.js';
@@ -130,8 +130,12 @@ export async function render(el, [chatId]) {
     if (m.role === 'user') return avatarHTML(S.persona?.avatar, userName(), 38);
     if (m.role === 'narrator') return `<span class="avatar avatar-sys" style="width:38px;height:38px">${icon('book', 18)}</span>`;
     const c = charById(m.characterId);
+    if (c?.narrator && !c.avatar) return `<span class="avatar avatar-sys" style="width:38px;height:38px">${icon('book', 18)}</span>`;
     return avatarHTML(c?.avatar, c?.name || '?', 38);
   }
+
+  /** 서술자(이야기 모드)의 응답인지 — 서술자 메시지는 책 페이지처럼, 인물 대사는 이름표로 구분해 표시 */
+  const isNarr = (m) => m.role === 'assistant' && !!charById(m.characterId)?.narrator;
 
   function msgHTML(m, idx) {
     const sw = m.swipes || [];
@@ -139,11 +143,12 @@ export async function render(el, [chatId]) {
     const lastAssistant = idx === S.messages.length - 1 && m.role === 'assistant';
     const showSwipe = m.role === 'assistant' && (sw.length > 1 || lastAssistant);
     const meta = cur.meta;
-    return `<div class="msg ${m.role} ${m.hidden ? 'hidden-msg' : ''}" data-id="${m.id}">
+    const narr = isNarr(m);
+    return `<div class="msg ${m.role} ${narr ? 'narr' : ''} ${m.hidden ? 'hidden-msg' : ''}" data-id="${m.id}">
       <div class="msg-av">${avatarOf(m)}</div>
       <div class="msg-body">
         <div class="msg-name"><b>${esc(nameOf(m))}</b><time>${formatTime(cur.createdAt || m.createdAt)}</time>${m.hidden ? '<i class="tag">AI 제외</i>' : ''}</div>
-        <div class="msg-content md">${renderMarkdown(stripTags(cur.content))}</div>
+        <div class="msg-content md">${(narr ? renderNarration : renderMarkdown)(stripTags(cur.content))}</div>
         ${effectChips(cur.meta?.effects, m.id)}
         <div class="msg-foot">
           ${showSwipe ? `<span class="swipe">
@@ -438,7 +443,7 @@ export async function render(el, [chatId]) {
       raf = 0;
       let shown = stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
       const c = node()?.querySelector('.msg-content');
-      if (c) c.innerHTML = renderMarkdown(baseText + (baseText && shown && !/^\s/.test(shown) ? ' ' : '') + shown) + '<span class="caret"></span>';
+      if (c) c.innerHTML = (sp.narrator ? renderNarration : renderMarkdown)(baseText + (baseText && shown && !/^\s/.test(shown) ? ' ' : '') + shown) + '<span class="caret"></span>';
       scrollBottom();
     };
 

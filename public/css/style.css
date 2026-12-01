@@ -790,3 +790,22 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .budget-presets .btn.on { border-color: var(--accent); color: var(--accent); }
 .msg-meta .cost { color: var(--accent); opacity: .85; }
 .msg-meta .fb { color: #9fcf8f; }
+
+/* ---------- 서술자(이야기 모드) 메시지: 인물 말풍선과 구분 ---------- */
+.msg.narr { justify-content: center; }
+.msg.narr .msg-av { display: none; }
+.msg.narr .msg-body { max-width: 720px; width: 100%; }
+.msg.narr .msg-name { justify-content: center; letter-spacing: .12em; color: var(--accent); font-family: var(--serif); }
+.msg.narr .msg-name b::before, .msg.narr .msg-name b::after { content: '—'; opacity: .45; margin: 0 .5em; font-weight: normal; }
+.msg.narr .msg-content {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 40%);
+  border: 0; border-top: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 0; padding: 12px 6px;
+}
+.msg.narr .msg-foot { justify-content: center; }
+/* 서술자가 연기하는 인물 대사: [이름] 대사 */
+.md .say { display: grid; grid-template-columns: auto 1fr; gap: .1em .6em; align-items: start; margin: .55em 0; padding: .45em .6em; border-radius: 8px; background: var(--bubble-ai); border: 1px solid var(--border); font-style: normal; }
+.md .say-name { font-size: .74em; font-weight: 700; color: var(--accent); white-space: nowrap; padding: .25em .55em; border-radius: 999px; background: var(--accent-soft); margin-top: .15em; }
+.md .say-text > :first-child { margin-top: 0; }
+.md .say-text > :last-child { margin-bottom: 0; }
+[data-bubble="flat"] .msg.narr .msg-content { padding: 12px 6px; }

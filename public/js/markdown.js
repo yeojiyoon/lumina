@@ -85,3 +85,26 @@ export function renderMarkdown(src, { rp = true } = {}) {
     return s;
   }
 }
+
+/**
+ * 서술자 메시지 표시: "[이름] 대사" 줄을 이름표가 붙은 대사 블록으로 바꾸고, 나머지는 일반 마크다운으로.
+ * (서술자가 여러 인물을 연기할 때 누가 말하는지 한눈에 보이도록)
+ */
+const SAY_RE = /^\s*\[([^\[\]\n]{1,16})\]\s*(.*)$/;
+export function renderNarration(src) {
+  if (!src) return '';
+  const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+  let html = '';
+  let buf = [];
+  const flush = () => { if (buf.join('').trim()) html += renderMarkdown(buf.join('\n')); buf = []; };
+  for (const line of lines) {
+    const m = line.match(SAY_RE);
+    if (m && m[2].trim()) {
+      flush();
+      const name = m[1].trim().replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+      html += `<div class="say"><span class="say-name">${name}</span><div class="say-text">${renderMarkdown(m[2])}</div></div>`;
+    } else buf.push(line);
+  }
+  flush();
+  return html;
+}
