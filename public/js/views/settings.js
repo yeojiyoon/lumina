@@ -5,6 +5,7 @@
 import * as store from '../store.js';
 import { icon, toast, modal, confirmDialog, promptDialog } from '../ui.js';
 import { esc, uid, formatBytes, formatUSD, formatDateTime, pickFile } from '../utils.js';
+import { formatKRW, krwRate, BUDGET_PRESETS, budgetStatus } from '../budget.js';
 import { PROVIDER_TYPES } from '../providers.js';
 import { fetchModels, testConnection } from '../llm.js';
 import { modelPicker, modelsOf } from '../modelpicker.js';
@@ -339,6 +340,9 @@ async function usageTab(body) {
     const today = sum(rows.filter((r) => r.ts >= dayStart));
     const month = sum(rows.filter((r) => r.ts >= monthStart));
     const all = sum(rows);
+    const bs = await budgetStatus();
+    // 원화 예산 (예전 버전에서 달러로 정한 예산이 있으면 원화로 환산해 보여 줌)
+    const budgetKRW = +s.limits.monthlyBudgetKRW || Math.round((+s.limits.monthlyBudgetUSD || 0) * krwRate());
     const byModel = {};
     for (const r of rows.filter((x) => x.ts >= monthStart)) {
       const k = priceKey(r.providerId, r.model);
@@ -356,14 +360,14 @@ async function usageTab(body) {
       <section class="card">
         <h3>사용량 요약</h3>
         <div class="stat-row">
-          <div class="stat"><b>${formatUSD(today.c)}</b><span>오늘 · ${today.n}회</span></div>
-          <div class="stat"><b>${formatUSD(month.c)}</b><span>이번 달 · ${month.n}회</span></div>
+          <div class="stat"><b>${formatKRW(today.c)}</b><span>오늘 · ${today.n}회</span></div>
+          <div class="stat"><b>${formatKRW(month.c)}</b><span>이번 달 · ${month.n}회${bs.budget ? ` · 예산의 ${Math.round(bs.ratio * 100)}%` : ''}</span></div>
           <div class="stat"><b>${(month.i + month.o).toLocaleString()}</b><span>이번 달 토큰</span></div>
-          <div class="stat"><b>${formatUSD(all.c)}</b><span>전체 · ${all.n}회</span></div>
+          <div class="stat"><b>${formatKRW(all.c)}</b><span>전체 · ${all.n}회 (${formatUSD(all.c)})</span></div>
         </div>
-        <p class="muted small">비용은 아래에 입력한 가격으로 계산한 <b>예상치</b>입니다. 실제 청구 금액은 각 서비스의 결제/사용량 페이지에서 확인하세요.${unpriced ? ' 가격이 입력되지 않은 모델의 사용분은 $0으로 계산됩니다.' : ''}</p>
+        <p class="muted small">비용은 아래에 입력한 가격(USD)을 환율 ₩${krwRate().toLocaleString()}/$로 원화 환산한 <b>예상치</b>입니다. 실제 청구 금액은 각 서비스의 결제/사용량 페이지에서 확인하세요.${unpriced ? ' <b>가격이 입력되지 않은 모델의 사용분은 0원으로 계산</b>되어 예산에 잡히지 않습니다.' : ''}</p>
         ${Object.keys(byModel).length ? `<table class="tbl"><thead><tr><th>이번 달 모델별</th><th>요청</th><th>입력</th><th>출력</th><th>비용</th></tr></thead><tbody>
-          ${Object.values(byModel).sort((a, b) => b.c - a.c || b.n - a.n).map((b) => `<tr><td>${esc(b.model)}<br><small class="muted">${esc(pname(b.providerId))}</small></td><td>${b.n}</td><td>${b.i.toLocaleString()}</td><td>${b.o.toLocaleString()}</td><td>${formatUSD(b.c)}</td></tr>`).join('')}
+          ${Object.values(byModel).sort((a, b) => b.c - a.c || b.n - a.n).map((b) => `<tr><td>${esc(b.model)}<br><small class="muted">${esc(pname(b.providerId))}</small></td><td>${b.n}</td><td>${b.i.toLocaleString()}</td><td>${b.o.toLocaleString()}</td><td>${formatKRW(b.c)}</td></tr>`).join('')}
         </tbody></table>` : '<p class="muted small">아직 사용 기록이 없습니다.</p>'}
       </section>
       <section class="card">
@@ -380,18 +384,26 @@ async function usageTab(body) {
         <div class="row-end"><button class="btn primary sm" id="save-prices">가격 저장</button></div>
       </section>
       <section class="card">
-        <h3>사용 한도 (비용 폭주 방지)</h3>
-        <p class="muted small">한도에 도달하면 이 앱에서 더 이상 요청을 보내지 않습니다. 0은 제한 없음. 이 한도는 이 기기에서만 적용되므로, 각 서비스 사이트에서도 월 사용 한도를 꼭 설정하세요.</p>
-        <div class="row2">
-          <label class="field"><span>하루 최대 요청 수</span><input type="number" id="lim-req" min="0" value="${s.limits.dailyRequests || 0}"></label>
-          <label class="field"><span>월 예상 비용 한도 (USD)</span><input type="number" id="lim-usd" min="0" step="0.5" value="${s.limits.monthlyBudgetUSD || 0}"></label>
+        <h3>월 예산 · 무료 모델 자동 전환</h3>
+        <p class="muted small">이번 달 예상 사용액이 예산에 닿으면, 아래에서 고른 <b>무료 모델</b>로 자동으로 바꿔 대화를 이어갑니다 (대화 기록·기억은 그대로). 무료 모델을 고르지 않으면 대화가 멈춥니다. 매달 1일에 다시 원래 모델로 돌아갑니다.</p>
+        <div class="budget-presets">
+          <button class="btn sm" data-bp="0">제한 없음</button>
+          ${BUDGET_PRESETS.map((v) => `<button class="btn sm" data-bp="${v}">${v.toLocaleString()}원</button>`).join('')}
         </div>
-        <div class="row-end"><button class="btn primary sm" id="save-lim">한도 저장</button></div>
+        <div class="row2">
+          <label class="field"><span>월 예산 (원, 직접 입력)</span><input type="number" id="lim-krw" min="0" step="1000" value="${budgetKRW}"></label>
+          <label class="field"><span>환율 (1달러 = 원)</span><input type="number" id="lim-rate" min="1" step="10" value="${krwRate()}"></label>
+        </div>
+        <div id="lim-fb"></div>
+        <p class="muted small">무료 모델 예: OpenRouter에서 이름 끝에 <code>:free</code>가 붙은 모델, 또는 Google AI Studio 무료 등급 키로 쓰는 Gemini 모델. 무료 모델은 하루 사용 횟수 제한이 있고, 무료 등급은 입력 내용이 서비스 개선에 쓰일 수 있으니 각 서비스 약관을 확인하세요.</p>
+        <label class="field"><span>하루 최대 요청 수 (0 = 제한 없음, 넘으면 무료 모델도 멈춤)</span><input type="number" id="lim-req" min="0" value="${s.limits.dailyRequests || 0}"></label>
+        <p class="muted small">이 한도는 이 기기의 예상치로만 동작합니다. 실제 청구를 확실히 막으려면 각 서비스 사이트에서도 월 사용 한도를 꼭 설정하세요.</p>
+        <div class="row-end"><button class="btn primary sm" id="save-lim">저장</button></div>
       </section>
       <section class="card">
         <div class="card-head"><h3>최근 요청</h3><button class="btn sm ghost danger" id="clear">기록 삭제</button></div>
         <table class="tbl small"><thead><tr><th>시간</th><th>종류</th><th>모델</th><th>토큰(입력+출력)</th><th>비용</th></tr></thead><tbody>
-        ${rows.slice(0, 50).map((r) => `<tr><td>${formatDateTime(r.ts)}</td><td>${({ chat: '대화', summary: '요약', impersonate: '대리', test: '테스트' })[r.kind] || r.kind}</td><td>${esc(r.model)}</td><td>${r.estimated ? '≈' : ''}${r.input}+${r.output}</td><td>${r.priced ? formatUSD(r.cost) : '—'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">기록 없음</td></tr>'}
+        ${rows.slice(0, 50).map((r) => `<tr><td>${formatDateTime(r.ts)}</td><td>${({ chat: '대화', summary: '요약', impersonate: '대리', test: '테스트' })[r.kind] || r.kind}</td><td>${esc(r.model)}</td><td>${r.estimated ? '≈' : ''}${r.input}+${r.output}</td><td>${r.priced ? formatKRW(r.cost) : '—'}${r.fellBack ? ' <small class="muted">(전환)</small>' : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">기록 없음</td></tr>'}
         </tbody></table>
         <p class="muted small">≈ 표시는 서비스가 사용량을 알려주지 않아 추정한 값입니다.</p>
       </section>`;
@@ -406,9 +418,25 @@ async function usageTab(body) {
       await store.saveSettings({ prices });
       toast('가격을 저장했습니다. 이후 요청부터 적용됩니다.', 'success');
     };
+    const fbPicker = modelPicker(body.querySelector('#lim-fb'), s.limits.fallback?.providerId ? s.limits.fallback : null,
+      { allowInherit: true, showParams: false, inheritLabel: '사용 안 함 (예산 소진 시 멈춤)' });
+    body.querySelector('#lim-fb').insertAdjacentHTML('afterbegin', '<p class="small" style="margin:.4em 0 .2em"><b>예산 소진 시 쓸 무료 모델</b></p>');
+    const syncPresets = () => body.querySelectorAll('[data-bp]').forEach((b) => b.classList.toggle('on', +b.dataset.bp === (+body.querySelector('#lim-krw').value || 0)));
+    body.querySelectorAll('[data-bp]').forEach((b) => b.onclick = () => { body.querySelector('#lim-krw').value = b.dataset.bp; syncPresets(); });
+    body.querySelector('#lim-krw').oninput = syncPresets;
+    syncPresets();
     body.querySelector('#save-lim').onclick = async () => {
-      await store.saveSettings({ limits: { dailyRequests: +body.querySelector('#lim-req').value || 0, monthlyBudgetUSD: +body.querySelector('#lim-usd').value || 0 } });
-      toast('한도를 저장했습니다.', 'success');
+      const fb = fbPicker.get();
+      if (fb && !fb.model) { toast('무료 모델의 모델 ID를 선택하거나 "사용 안 함"을 고르세요.', 'error'); return; }
+      await store.saveSettings({ limits: {
+        dailyRequests: +body.querySelector('#lim-req').value || 0,
+        monthlyBudgetKRW: +body.querySelector('#lim-krw').value || 0,
+        monthlyBudgetUSD: 0, // 예전 버전의 달러 예산은 원화 예산으로 대체
+        krwPerUsd: +body.querySelector('#lim-rate').value || 1450,
+        fallback: fb ? { providerId: fb.providerId, model: fb.model } : { providerId: '', model: '' },
+      } });
+      toast('예산 설정을 저장했습니다.', 'success');
+      draw();
     };
     body.querySelector('#clear').onclick = async () => {
       if (await confirmDialog('사용량 기록을 모두 삭제할까요? (예상 비용 집계도 초기화됩니다)', { danger: true, okLabel: '삭제' })) { await store.clearUsage(); draw(); }

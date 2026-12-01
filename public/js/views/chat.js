@@ -20,6 +20,8 @@ import { stripTags, parseTags, syncMessageEffects, revertMessageEffects, detectM
 import { game, saveGame, markMet, inventoryList, giveGift } from '../game/state.js';
 import { findMonster } from '../game/combat.js';
 import { item as getItem } from '../game/content.js';
+import { pickModelSheet } from './model-sheet.js';
+import { formatKRW, budgetStatus } from '../budget.js';
 
 const PAGE = 80;
 
@@ -97,7 +99,8 @@ export async function render(el, [chatId]) {
     el.querySelector('.ch-who').innerHTML = `
       <span class="av-stack">${cs.slice(0, 3).map((c) => avatarHTML(c.avatar, c.name, cs.length > 1 ? 30 : 38)).join('') || avatarHTML('', '?', 38)}</span>
       <span class="ch-title"><b>${esc(titleOf({ ch: S.chat, members: cs }))}</b>
-      <small>${cs.length === 1 && cs[0].tier === 'main' ? `<span class="aff-mini" title="호감도">${icon('heart', 12)} ${affInfo(cs[0].id).value} · ${affInfo(cs[0].id).level.label}</span> · ` : ''}${m.model ? esc(m.model) : '<span class="warn">모델 미설정</span>'}${S.persona ? ' · ' + esc(S.persona.name) : ''}</small></span>`;
+      <small>${cs.length === 1 && cs[0].tier === 'main' ? `<span class="aff-mini" title="호감도">${icon('heart', 12)} ${affInfo(cs[0].id).value} · ${affInfo(cs[0].id).level.label}</span> · ` : ''}<button class="model-chip" id="model-chip" title="모델 바꾸기 (대화는 그대로 이어집니다)">${m.model ? esc(m.model) : '<span class="warn">모델 미설정</span>'} ${icon('down', 11)}</button>${S.persona ? ' · ' + esc(S.persona.name) : ''}</small></span>`;
+    el.querySelector('#model-chip').onclick = (e) => { e.stopPropagation(); quickModel(); };
     const bgId = S.chat.bg || (cs.length === 1 ? cs[0].bg : '');
     const bgUrl = store.cachedImageURL(bgId);
     el.querySelector('.chat').classList.toggle('has-bg', !!bgUrl);
@@ -148,7 +151,7 @@ export async function render(el, [chatId]) {
             <span class="small">${m.swipeIndex + 1}/${sw.length}</span>
             <button class="icon-btn xs" data-act="next" aria-label="${m.swipeIndex >= sw.length - 1 && lastAssistant ? '새 버전 생성' : '다음 버전'}" ${m.swipeIndex >= sw.length - 1 && !lastAssistant ? 'disabled' : ''}>${icon('right', 16)}</button>
           </span>` : ''}
-          <span class="msg-meta small">${meta ? esc(`${meta.model || ''}${meta.output ? ` · ${meta.estimated ? '≈' : ''}${meta.input}+${meta.output} 토큰` : ''}`) : ''}</span>
+          <span class="msg-meta small">${meta ? esc(`${meta.model || ''}${meta.output ? ` · ${meta.estimated ? '≈' : ''}${meta.input}+${meta.output} 토큰` : ''}`) + (meta.cost != null && meta.output ? ` · <span class="cost" title="예상 비용">${formatKRW(meta.cost)}</span>` : '') + (meta.fellBack ? ' · <span class="fb" title="예산을 다 써서 무료 모델로 답함">무료 전환</span>' : '') : ''}</span>
           <span class="msg-tools">
             <button class="icon-btn xs" data-act="copy" title="복사" aria-label="복사">${icon('copy', 16)}</button>
             <button class="icon-btn xs" data-act="edit" title="수정" aria-label="수정">${icon('edit', 16)}</button>
@@ -229,6 +232,7 @@ export async function render(el, [chatId]) {
   async function moreMenu(btn, m, idx) {
     const isLast = idx === S.messages.length - 1;
     const v = await popupMenu(btn, [
+      ...(m.role === 'assistant' && isLast ? [{ label: '다른 모델로 다시 생성', icon: 'refresh', value: 'regenWith', disabled: S.generating }] : []),
       ...(m.role === 'assistant' && isLast ? [{ label: '이어서 쓰기', icon: 'forward', value: 'continue', disabled: S.generating }] : []),
       { label: '여기서 분기 (새 채팅방)', icon: 'branch', value: 'branch' },
       ...(!isLast ? [{ label: '여기까지로 되돌리기', icon: 'refresh', value: 'rewind' }] : []),
@@ -239,6 +243,7 @@ export async function render(el, [chatId]) {
     ]);
     if (!v) return;
     if (v === 'continue') continueMessage(m);
+    if (v === 'regenWith') regenerateWith(m);
     if (v === 'branch') branchAt(idx);
     if (v === 'rewind') rewindTo(idx);
     if (v === 'hide') { m.hidden = !m.hidden; await store.saveMessage(m); replaceMsg(m); }
@@ -394,9 +399,10 @@ export async function render(el, [chatId]) {
    * 생성 실행
    * @param target 기존 메시지 (재생성/이어쓰기 시). 없으면 새 메시지 생성
    */
-  async function generateInto({ speaker, mode = 'normal', target = null }) {
+  async function generateInto({ speaker, mode = 'normal', target = null, modelOnce = null }) {
     const sp = speaker || S.characters[0];
-    const gen = resolveModel({ chat: S.chat, character: sp });
+    // modelOnce: 이번 한 번만 다른 모델로 생성 (다른 모델로 다시 생성)
+    const gen = modelOnce ? { ...resolveModel({ chat: S.chat, character: sp }), ...modelOnce } : resolveModel({ chat: S.chat, character: sp });
     // 재생성은 대상 메시지 이전까지만, 이어쓰기는 대상 포함
     const history = target ? S.messages.slice(0, S.messages.indexOf(target) + (mode === 'continue' ? 1 : 0)) : S.messages;
     S.memories = await store.getMemories(S.chat.id);
@@ -463,7 +469,7 @@ export async function render(el, [chatId]) {
     const effects = parseTags(text, { speaker: sp, characters: S.characters });
     text = stripTags(text);
     const met = detectMeetings(text);
-    const meta = result ? { model: gen.model, input: result.usage?.input, output: result.usage?.output, cached: result.usage?.cached, estimated: result.estimated, cost: result.cost, effects } : (effects.length ? { effects } : null);
+    const meta = result ? { model: result.model || gen.model, fellBack: result.fellBack || undefined, input: result.usage?.input, output: result.usage?.output, cached: result.usage?.cached, estimated: result.estimated, cost: result.cost, effects } : (effects.length ? { effects } : null);
     if (mode === 'continue' && effects.length) {
       const cm = m.swipes[m.swipeIndex].meta || (m.swipes[m.swipeIndex].meta = {});
       revertMessageEffects(m);
@@ -496,10 +502,12 @@ export async function render(el, [chatId]) {
     }
     if (error) {
       errorBox(error instanceof LLMError ? error : { message: error.message || String(error) },
-        () => (target ? generateInto({ speaker: sp, mode, target }) : generateInto({ speaker: sp, mode })));
+        () => (target ? generateInto({ speaker: sp, mode, target, modelOnce }) : generateInto({ speaker: sp, mode, modelOnce })));
       return false;
     }
     if (result?.aborted) { toast('응답을 중단했습니다.', 'info', 1500); return false; }
+    if (result?.fellBack) toast(`이번 달 예산을 다 써서 무료 모델(${result.fellBack.to})로 답했습니다.`, 'info', 4000);
+    else budgetWarn();
 
     // 백그라운드 자동 요약 (실패해도 대화에는 영향 없음)
     maybeAutoSummarize(S.chat, prompt.windowStart, { characters: S.characters, persona: S.persona })
@@ -517,6 +525,48 @@ export async function render(el, [chatId]) {
     const sp = charById(m.characterId) || S.characters[0];
     await generateInto({ speaker: sp, mode: 'normal', target: m });
   }
+  /** 마지막 답변을 고른 모델로 한 번 다시 생성 (채팅방 기본 모델은 그대로) */
+  async function regenerateWith(m) {
+    const sp = charById(m.characterId) || S.characters[0];
+    const cur = resolveModel({ chat: S.chat, character: sp });
+    const pick = await pickModelSheet({
+      title: '다른 모델로 다시 생성', current: { providerId: cur.providerId, model: cur.model },
+      note: '이 답변만 고른 모델로 새 버전을 만듭니다. ◀ ▶로 이전 버전과 비교할 수 있어요. 채팅방 모델은 바뀌지 않습니다.',
+    });
+    if (!pick || pick === 'inherit' || S.generating) return;
+    await generateInto({ speaker: sp, mode: 'normal', target: m, modelOnce: pick });
+  }
+
+  /** 채팅 중 모델 바꾸기 → 이 채팅방의 모델로 저장 (지금까지의 대화·기억은 그대로) */
+  async function quickModel() {
+    const sp = S.characters[0];
+    const cur = resolveModel({ chat: S.chat, character: sp });
+    const base = resolveModel({ chat: null, character: sp });
+    const hasOverride = !!(S.chat.modelOverride?.providerId && S.chat.modelOverride?.model);
+    const pick = await pickModelSheet({
+      current: hasOverride ? { providerId: cur.providerId, model: cur.model } : null,
+      inherit: { label: '기본 설정 따르기', model: base.model, active: !hasOverride },
+    });
+    if (!pick) return;
+    if (pick === 'inherit') S.chat.modelOverride = null;
+    else S.chat.modelOverride = { ...(S.chat.modelOverride || {}), providerId: pick.providerId, model: pick.model };
+    await store.save('chats', S.chat);
+    drawHeader();
+    toast(pick === 'inherit' ? '기본 모델로 돌아갔습니다.' : `이제 ${pick.model}(으)로 대화합니다. 이전 대화는 그대로 이어집니다.`, 'success', 2500);
+  }
+
+  /** 예산 80% / 100% 도달 알림 (한 달에 한 번씩) */
+  let warned = '';
+  async function budgetWarn() {
+    const b = await budgetStatus();
+    if (!b.budget) return;
+    const level = b.over ? 'over' : b.ratio >= 0.8 ? '80' : '';
+    const key = new Date().toISOString().slice(0, 7) + level;
+    if (!level || warned === key || sessionStorage.getItem('lumina-bw') === key) return;
+    warned = key; sessionStorage.setItem('lumina-bw', key);
+    toast(b.over ? `이번 달 예산(${formatKRW(b.budget)})을 다 썼습니다.` : `이번 달 예산의 ${Math.round(b.ratio * 100)}%를 썼습니다 (${formatKRW(b.spent)} / ${formatKRW(b.budget)}).`, 'info', 4500);
+  }
+
   async function continueMessage(m) {
     const sp = charById(m.characterId) || S.characters[0];
     await generateInto({ speaker: sp, mode: 'continue', target: m });

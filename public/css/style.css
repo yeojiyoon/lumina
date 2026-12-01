@@ -763,3 +763,30 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .fx.skill { color: #9fc0e0; border-color: color-mix(in srgb, #9fc0e0 40%, transparent); }
 [data-bubble="bubble"] .msg.user .msg-content { border: 1px solid var(--border-gold); }
 [data-bubble="bubble"] .msg.assistant .msg-content { border-color: var(--border); }
+
+/* ---------- 채팅 중 모델 바꾸기 / 예산 ---------- */
+.model-chip { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 .45em; border: 1px solid var(--line, rgba(201,169,97,.25)); border-radius: 999px; background: transparent; color: var(--accent); font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.model-chip:hover { background: var(--accent-soft); }
+.model-chip .warn { color: #d9826b; }
+.tag.ok { background: rgba(120, 170, 110, .18); color: #9fcf8f; }
+.tag.warn { background: rgba(217, 130, 107, .16); color: #e09a85; }
+.ms-budget { background: var(--surface-2); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; display: grid; gap: 6px; }
+.ms-budget-top { display: flex; justify-content: space-between; font-size: .88em; color: var(--text-2); }
+.ms-budget-top b { color: var(--accent); }
+.ms-budget .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; }
+.ms-budget .bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.ms-budget .bar i.warn { background: #d9a45b; }
+.ms-budget .bar i.over { background: #c0574a; }
+.ms-budget small.warn { color: #e09a85; }
+.ms-list { display: grid; gap: 4px; }
+.ms-group { font-size: .74em; letter-spacing: .08em; color: var(--text-3); margin: 10px 2px 2px; text-transform: uppercase; }
+.ms-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent; background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
+.ms-row:hover { border-color: var(--accent-soft); }
+.ms-row.on { border-color: var(--accent); }
+.ms-row .ms-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.ms-row .ms-name small { color: var(--text-3); font-size: .78em; }
+.ms-row .ms-tags { display: flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--accent); }
+.budget-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.budget-presets .btn.on { border-color: var(--accent); color: var(--accent); }
+.msg-meta .cost { color: var(--accent); opacity: .85; }
+.msg-meta .fb { color: #9fcf8f; }

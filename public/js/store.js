@@ -64,7 +64,8 @@ export const DEFAULT_SETTINGS = {
   },
   lorebook: { scanDepth: 4, budgetTokens: 1000 },
   prompt: { main: DEFAULT_MAIN_PROMPT, extra: '' },
-  limits: { dailyRequests: 0, monthlyBudgetUSD: 0 }, // 0 = 제한 없음
+  // 0 = 제한 없음. monthlyBudgetUSD는 예전 버전 호환용 (원화 예산이 있으면 원화 우선)
+  limits: { dailyRequests: 0, monthlyBudgetUSD: 0, monthlyBudgetKRW: 0, krwPerUsd: 1450, fallback: { providerId: '', model: '' } },
   proxy: { url: '/api/llm', token: '' },
   sync: { lastPush: 0, lastPull: 0 },
   lock: { enabled: false, pinHash: '' },

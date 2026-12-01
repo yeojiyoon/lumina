@@ -7,6 +7,7 @@ import { PROVIDER_TYPES, baseUrlOf, buildRequest, authHeaders, parseStream, pars
 import * as store from './store.js';
 import { estimateTokens, estimateMessagesTokens, calcCost } from './tokens.js';
 import { redactSecrets } from './utils.js';
+import { budgetStatus, formatKRW, fallbackModel } from './budget.js';
 
 export class LLMError extends Error {
   constructor(message, { status = 0, detail = '', kind = 'api' } = {}) {
@@ -39,21 +40,26 @@ function friendlyError(status, raw, p) {
   return msg || `알 수 없는 오류 (${status})`;
 }
 
-/** 사용 한도 확인 (설정 › 사용량 › 한도) */
+/**
+ * 사용 한도 확인 (설정 › 사용량 › 한도)
+ * @returns {{ message: string, canFallback: boolean } | null}
+ *  - 하루 요청 수 초과: 무조건 멈춤
+ *  - 월 예산 초과: 무료 모델이 지정돼 있으면 그 모델로 전환 가능
+ */
 export async function checkLimits() {
-  const { dailyRequests, monthlyBudgetUSD } = store.settings().limits || {};
-  if (!dailyRequests && !monthlyBudgetUSD) return null;
-  const rows = await store.listUsage();
-  const now = new Date();
-  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const { dailyRequests } = store.settings().limits || {};
   if (dailyRequests) {
-    const n = rows.filter((r) => r.ts >= dayStart).length;
-    if (n >= dailyRequests) return `오늘 요청 횟수 한도(${dailyRequests}회)에 도달했습니다. 설정 › 사용량에서 한도를 변경할 수 있습니다.`;
+    const now = new Date();
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const n = (await store.listUsage()).filter((r) => r.ts >= dayStart).length;
+    if (n >= dailyRequests) return { message: `오늘 요청 횟수 한도(${dailyRequests}회)에 도달했습니다. 설정 › 사용량에서 한도를 변경할 수 있습니다.`, canFallback: false };
   }
-  if (monthlyBudgetUSD) {
-    const sum = rows.filter((r) => r.ts >= monthStart).reduce((a, r) => a + (r.cost || 0), 0);
-    if (sum >= monthlyBudgetUSD) return `이번 달 예상 비용이 설정한 한도($${monthlyBudgetUSD})에 도달했습니다. 설정 › 사용량에서 한도를 변경할 수 있습니다.`;
+  const b = await budgetStatus();
+  if (b.over) {
+    return {
+      message: `이번 달 예산(${formatKRW(b.budget)})을 다 썼습니다 (사용 ${formatKRW(b.spent)}). 설정 › 사용량에서 예산을 늘리거나, "예산 소진 시 무료 모델"을 지정하면 계속 대화할 수 있습니다.`,
+      canFallback: true,
+    };
   }
   return null;
 }
@@ -100,16 +106,27 @@ export function resolveModel({ chat, character } = {}) {
  *  - temperature, maxTokens, topP, stream
  *  - signal(AbortSignal), onDelta(text)
  *  - kind('chat'|'summary'|'test'...), chatId
- * @returns {{ text, usage, estimated, cost, aborted }}
+ * @returns {{ text, usage, estimated, cost, aborted, model, providerId, fellBack }}
+ *  - fellBack: 예산 소진으로 무료 모델로 바꿔 응답했으면 { from, to }
  */
 export async function generate(o) {
-  const p = store.getProvider(o.providerId);
+  let p = store.getProvider(o.providerId);
+  let fellBack = null;
+  if (o.kind !== 'test') {
+    const lim = await checkLimits();
+    if (lim) {
+      // 월 예산 소진 → 무료 모델이 지정돼 있으면 그 모델로 대신 응답 (대화 기록은 그대로 사용)
+      const fb = lim.canFallback ? fallbackModel() : null;
+      if (!fb) throw new LLMError(lim.message, { kind: 'limit' });
+      if (fb.providerId !== o.providerId || fb.model !== o.model) {
+        fellBack = { from: o.model, to: fb.model };
+        o = { ...o, providerId: fb.providerId, model: fb.model };
+        p = store.getProvider(fb.providerId);
+      }
+    }
+  }
   if (!p) throw new LLMError('사용할 AI 서비스가 선택되지 않았습니다. 설정 › API 연결에서 서비스를 등록하고 기본 모델을 선택해 주세요.', { kind: 'config' });
   if (!o.model) throw new LLMError('모델이 선택되지 않았습니다. 설정 › 생성 옵션에서 모델을 선택해 주세요.', { kind: 'config' });
-  if (o.kind !== 'test') {
-    const limitMsg = await checkLimits();
-    if (limitMsg) throw new LLMError(limitMsg, { kind: 'limit' });
-  }
 
   const stream = o.stream !== false && store.settings().gen.stream !== false;
   const params = {
@@ -184,10 +201,10 @@ export async function generate(o) {
     await store.logUsage({
       providerId: p.id, providerType: p.type, model: o.model,
       input: usage.input, output: usage.output, cached: usage.cached || 0, estimated, cost: cost || 0, priced: cost != null,
-      kind: o.kind || 'chat', chatId: o.chatId || '', aborted,
+      kind: o.kind || 'chat', chatId: o.chatId || '', aborted, fellBack: !!fellBack,
     });
   }
-  return { text, usage, estimated, cost, aborted };
+  return { text, usage, estimated, cost, aborted, model: o.model, providerId: p.id, fellBack };
 }
 
 /** 모델 목록 가져오기 */
