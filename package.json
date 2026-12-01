@@ -1,0 +1,17 @@
+{
+  "name": "lumina-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "개인용 AI 캐릭터 채팅 웹앱 (PWA)",
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "dev": "netlify dev"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

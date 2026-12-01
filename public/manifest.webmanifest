@@ -1,0 +1,20 @@
+{
+  "name": "LUMINA · 황혼의 아스트라리움",
+  "short_name": "Lumina",
+  "description": "황혼의 대륙을 무대로 한 AI 캐릭터 롤플레이",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "id": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#0c0b09",
+  "theme_color": "#0c0b09",
+  "categories": ["entertainment", "productivity"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

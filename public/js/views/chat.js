@@ -1,0 +1,671 @@
+// =============================================================
+// views/chat.js — 채팅 화면
+//  - 1:1 / 그룹 채팅, 스트리밍 응답, 응답 중단
+//  - 메시지 수정·삭제·복사, 재생성(여러 버전 중 선택), 이어쓰기, 분기, 되돌리기
+//  - AI가 먼저 진행, 사용자 응답 대신 생성(대리 응답), 상황 설명 추가
+//  - 기억 패널, 채팅방 설정, 프롬프트 확인
+// =============================================================
+import * as store from '../store.js';
+import { icon, avatarHTML, toast, popupMenu, confirmDialog, copyText, autoGrow, modal } from '../ui.js';
+import { esc, formatTime, uid } from '../utils.js';
+import { renderMarkdown } from '../markdown.js';
+import { buildPrompt, stripNamePrefix } from '../prompt.js';
+import { generate, resolveModel, LLMError } from '../llm.js';
+import { maybeAutoSummarize } from '../memory.js';
+import { navigate } from '../main.js';
+import { titleOf } from './sidebar.js';
+import { openDrawer } from './chat-panels.js';
+import { getCharacters, getWorld, isBuiltin, rawId, affInfo } from '../game/chars.js';
+import { stripTags, parseTags, syncMessageEffects, revertMessageEffects, detectMeetings } from '../game/tags.js';
+import { game, saveGame, markMet, inventoryList, giveGift } from '../game/state.js';
+import { findMonster } from '../game/combat.js';
+import { item as getItem } from '../game/content.js';
+
+const PAGE = 80;
+
+/** 전투 결과를 대화 기록용 문장으로 (AI가 다음 응답에서 참고) */
+export function battleNote(b, user) {
+  if (b.over === 'win') return `[전투 기록] ${user}이(가) ${b.m.name}을(를) 쓰러뜨렸다.${b.result?.chapterUp ? ' 이야기가 새로운 장으로 넘어갔다.' : ''}`;
+  if (b.over === 'lose') return `[전투 기록] ${user}은(는) ${b.m.name}에게 패배해 쓰러졌다. 정신을 차려 보니 학원 의무실이다.`;
+  return `[전투 기록] ${user}은(는) ${b.m.name}에게서 도망쳤다.`;
+}
+
+export async function render(el, [chatId]) {
+  const chat = await store.getOne('chats', chatId);
+  if (!chat) { el.innerHTML = `<div class="page"><div class="empty"><h3>채팅방을 찾을 수 없습니다</h3><a class="btn" href="#/">처음으로</a></div></div>`; return; }
+
+  // ---------- 상태 ----------
+  const S = {
+    chat, messages: [], characters: [], persona: null, worlds: [], memories: [],
+    generating: false, abort: null, showCount: PAGE, disposed: false,
+  };
+
+  async function loadContext() {
+    S.characters = await getCharacters(S.chat.characterIds);
+    S.persona = S.chat.personaId ? await store.getOne('personas', S.chat.personaId) : null;
+    const worldIds = new Set([...(S.chat.worldIds || []), ...S.characters.flatMap((c) => c.worldIds || [])]);
+    S.worlds = (await Promise.all([...worldIds].map((id) => getWorld(id)))).filter(Boolean);
+    S.memories = await store.getMemories(S.chat.id);
+    await store.preloadImages([...S.characters.map((c) => c.avatar), S.persona?.avatar, S.chat.bg, ...S.characters.map((c) => c.bg)]);
+  }
+  await loadContext();
+  S.messages = await store.getMessages(chatId);
+
+  const isGroup = () => S.characters.length > 1;
+  const charById = (id) => S.characters.find((c) => c.id === id);
+  const userName = () => S.persona?.name || '나';
+
+  // ---------- 레이아웃 ----------
+  el.innerHTML = `
+    <div class="chat">
+      <div class="chat-bg"></div>
+      <header class="chat-head">
+        <a href="#/" class="icon-btn back-btn" aria-label="채팅 목록">${icon('back')}</a>
+        <div class="ch-who"></div>
+        <div class="ch-actions">
+          <button class="icon-btn" data-panel="memory" title="기억" aria-label="기억">${icon('brain')}</button>
+          <button class="icon-btn" data-panel="settings" title="채팅방 설정" aria-label="채팅방 설정">${icon('sliders')}</button>
+          <button class="icon-btn" data-panel="prompt" title="프롬프트 확인" aria-label="프롬프트 확인">${icon('eye')}</button>
+        </div>
+      </header>
+      <div class="msgs" id="msgs" aria-live="polite"></div>
+      <div class="composer">
+        <div class="speakers hidden" id="speakers"></div>
+        <div class="comp-row">
+          <button class="icon-btn" id="tools" title="도구" aria-label="도구">${icon('wand')}</button>
+          <textarea id="input" rows="1" placeholder="메시지 입력…" aria-label="메시지 입력"></textarea>
+          <button class="send-btn" id="send" aria-label="보내기">${icon('send', 20)}</button>
+        </div>
+      </div>
+    </div>`;
+
+  const msgsEl = el.querySelector('#msgs');
+  const input = el.querySelector('#input');
+  const sendBtn = el.querySelector('#send');
+  const fit = autoGrow(input, 200);
+
+  // 작성 중인 글 임시 저장 (다른 화면에 갔다 와도 유지)
+  const draftKey = 'lumina-draft-' + chatId;
+  input.value = sessionStorage.getItem(draftKey) || '';
+  fit();
+  input.addEventListener('input', () => sessionStorage.setItem(draftKey, input.value));
+
+  function drawHeader() {
+    const cs = S.characters;
+    const m = resolveModel({ chat: S.chat, character: cs[0] });
+    const prov = store.getProvider(m.providerId);
+    el.querySelector('.ch-who').innerHTML = `
+      <span class="av-stack">${cs.slice(0, 3).map((c) => avatarHTML(c.avatar, c.name, cs.length > 1 ? 30 : 38)).join('') || avatarHTML('', '?', 38)}</span>
+      <span class="ch-title"><b>${esc(titleOf({ ch: S.chat, members: cs }))}</b>
+      <small>${cs.length === 1 && cs[0].tier === 'main' ? `<span class="aff-mini" title="호감도">${icon('heart', 12)} ${affInfo(cs[0].id).value} · ${affInfo(cs[0].id).level.label}</span> · ` : ''}${m.model ? esc(m.model) : '<span class="warn">모델 미설정</span>'}${S.persona ? ' · ' + esc(S.persona.name) : ''}</small></span>`;
+    const bgId = S.chat.bg || (cs.length === 1 ? cs[0].bg : '');
+    const bgUrl = store.cachedImageURL(bgId);
+    el.querySelector('.chat').classList.toggle('has-bg', !!bgUrl);
+    el.querySelector('.chat-bg').style.backgroundImage = bgUrl ? `url(${bgUrl})` : '';
+  }
+
+  function drawSpeakers() {
+    const box = el.querySelector('#speakers');
+    if (!isGroup()) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const mode = S.chat.group?.mode || 'auto';
+    box.innerHTML = `<span class="muted small">${mode === 'manual' ? '말할 캐릭터 선택:' : '바로 말하게 하기:'}</span>` + S.characters.map((c) =>
+      `<button class="speaker" data-speak="${c.id}" title="${esc(c.name)}이(가) 말하기">${avatarHTML(c.avatar, c.name, 28)}<span>${esc(c.name)}</span></button>`).join('');
+    box.querySelectorAll('[data-speak]').forEach((b) => b.onclick = () => {
+      if (S.generating) return;
+      runTurn({ speakers: [charById(b.dataset.speak)] });
+    });
+  }
+
+  // ---------- 메시지 렌더링 ----------
+  function nameOf(m) {
+    if (m.role === 'user') return userName();
+    if (m.role === 'narrator') return '상황';
+    return charById(m.characterId)?.name || '(삭제된 캐릭터)';
+  }
+  function avatarOf(m) {
+    if (m.role === 'user') return avatarHTML(S.persona?.avatar, userName(), 38);
+    if (m.role === 'narrator') return `<span class="avatar avatar-sys" style="width:38px;height:38px">${icon('book', 18)}</span>`;
+    const c = charById(m.characterId);
+    return avatarHTML(c?.avatar, c?.name || '?', 38);
+  }
+
+  function msgHTML(m, idx) {
+    const sw = m.swipes || [];
+    const cur = sw[m.swipeIndex] || { content: '' };
+    const lastAssistant = idx === S.messages.length - 1 && m.role === 'assistant';
+    const showSwipe = m.role === 'assistant' && (sw.length > 1 || lastAssistant);
+    const meta = cur.meta;
+    return `<div class="msg ${m.role} ${m.hidden ? 'hidden-msg' : ''}" data-id="${m.id}">
+      <div class="msg-av">${avatarOf(m)}</div>
+      <div class="msg-body">
+        <div class="msg-name"><b>${esc(nameOf(m))}</b><time>${formatTime(cur.createdAt || m.createdAt)}</time>${m.hidden ? '<i class="tag">AI 제외</i>' : ''}</div>
+        <div class="msg-content md">${renderMarkdown(stripTags(cur.content))}</div>
+        ${effectChips(cur.meta?.effects, m.id)}
+        <div class="msg-foot">
+          ${showSwipe ? `<span class="swipe">
+            <button class="icon-btn xs" data-act="prev" ${m.swipeIndex <= 0 ? 'disabled' : ''} aria-label="이전 버전">${icon('left', 16)}</button>
+            <span class="small">${m.swipeIndex + 1}/${sw.length}</span>
+            <button class="icon-btn xs" data-act="next" aria-label="${m.swipeIndex >= sw.length - 1 && lastAssistant ? '새 버전 생성' : '다음 버전'}" ${m.swipeIndex >= sw.length - 1 && !lastAssistant ? 'disabled' : ''}>${icon('right', 16)}</button>
+          </span>` : ''}
+          <span class="msg-meta small">${meta ? esc(`${meta.model || ''}${meta.output ? ` · ${meta.estimated ? '≈' : ''}${meta.input}+${meta.output} 토큰` : ''}`) : ''}</span>
+          <span class="msg-tools">
+            <button class="icon-btn xs" data-act="copy" title="복사" aria-label="복사">${icon('copy', 16)}</button>
+            <button class="icon-btn xs" data-act="edit" title="수정" aria-label="수정">${icon('edit', 16)}</button>
+            ${lastAssistant ? `<button class="icon-btn xs" data-act="regen" title="다시 생성" aria-label="다시 생성">${icon('refresh', 16)}</button>` : ''}
+            <button class="icon-btn xs" data-act="more" title="더보기" aria-label="더보기">${icon('more', 16)}</button>
+          </span>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function effectChips(effects, mid) {
+    if (!effects?.length) return '';
+    return `<div class="fx-row">${effects.map((e, i) => {
+      if (e.type === 'aff') return `<span class="fx ${e.delta > 0 ? 'up' : 'down'}">${icon('heart', 12)} ${esc(e.name)} ${e.delta > 0 ? '+' : ''}${e.delta}</span>`;
+      if (e.type === 'coin') return `<span class="fx coin">${icon('coin', 12)} ${e.n > 0 ? '+' : ''}${e.n}</span>`;
+      if (e.type === 'skill') return `<span class="fx skill">${icon('flame', 12)} 기술 습득: ${esc(e.name)}</span>`;
+      if (e.type === 'battle') return e.done ? `<span class="fx">${icon('sword', 12)} 전투 종료</span>` : `<button class="fx battle" data-battle="${mid}" data-i="${i}">${icon('sword', 13)} 전투 시작${e.monster ? ': ' + esc(e.monster) : ''}</button>`;
+      return '';
+    }).join('')}</div>`;
+  }
+
+  function drawMessages({ keepScroll = false } = {}) {
+    const start = Math.max(0, S.messages.length - S.showCount);
+    const prevH = msgsEl.scrollHeight, prevTop = msgsEl.scrollTop;
+    let html = '';
+    if (start > 0) html += `<div class="load-more"><button class="btn sm ghost" id="more-msgs">이전 메시지 ${start}개 더 보기</button></div>`;
+    if (S.chat.summary?.coveredCount && start === 0) html += `<div class="sys-note">${icon('brain', 14)} 앞의 메시지 ${S.chat.summary.coveredCount}개는 요약되어 기억에 저장되었습니다.</div>`;
+    if (!S.messages.length) html += `<div class="sys-note">대화를 시작해 보세요.${S.characters[0] && !S.characters[0].greeting ? ' (이 캐릭터에는 첫 인사 메시지가 없습니다)' : ''}</div>`;
+    for (let i = start; i < S.messages.length; i++) html += msgHTML(S.messages[i], i);
+    msgsEl.innerHTML = html;
+    el.querySelector('#more-msgs')?.addEventListener('click', () => { S.showCount += PAGE; drawMessages({ keepScroll: true }); });
+    if (keepScroll) msgsEl.scrollTop = msgsEl.scrollHeight - prevH + prevTop;
+    else scrollBottom(true);
+  }
+
+  function replaceMsg(m) {
+    const idx = S.messages.findIndex((x) => x.id === m.id);
+    const node = msgsEl.querySelector(`.msg[data-id="${m.id}"]`);
+    if (!node || idx < 0) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = msgHTML(m, idx);
+    node.replaceWith(tmp.firstElementChild);
+  }
+
+  const nearBottom = () => msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 120;
+  function scrollBottom(force = false) {
+    if (force || nearBottom()) msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  // ---------- 메시지 동작 ----------
+  msgsEl.addEventListener('click', async (e) => {
+    const bb = e.target.closest('[data-battle]');
+    if (bb) return startBattleFromMsg(bb.dataset.battle, +bb.dataset.i);
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const node = btn.closest('.msg');
+    const m = S.messages.find((x) => x.id === node?.dataset.id);
+    if (!m) return;
+    const act = btn.dataset.act;
+    const idx = S.messages.indexOf(m);
+    if (act === 'copy') copyText(store.msgText(m));
+    if (act === 'edit') editMessage(m, node);
+    if (act === 'prev' && m.swipeIndex > 0) { m.swipeIndex--; await afterSwipeChange(m); }
+    if (act === 'next') {
+      if (m.swipeIndex < m.swipes.length - 1) { m.swipeIndex++; await afterSwipeChange(m); }
+      else if (idx === S.messages.length - 1 && !S.generating) regenerate(m);
+    }
+    if (act === 'regen' && !S.generating) regenerate(m);
+    if (act === 'more') moreMenu(btn, m, idx);
+  });
+
+  async function afterSwipeChange(m) {
+    if (syncMessageEffects(m)) await saveGame();
+    await store.saveMessage(m); replaceMsg(m); updatePreview(); drawHeader();
+  }
+
+  async function moreMenu(btn, m, idx) {
+    const isLast = idx === S.messages.length - 1;
+    const v = await popupMenu(btn, [
+      ...(m.role === 'assistant' && isLast ? [{ label: '이어서 쓰기', icon: 'forward', value: 'continue', disabled: S.generating }] : []),
+      { label: '여기서 분기 (새 채팅방)', icon: 'branch', value: 'branch' },
+      ...(!isLast ? [{ label: '여기까지로 되돌리기', icon: 'refresh', value: 'rewind' }] : []),
+      { label: m.hidden ? 'AI에게 다시 보이기' : 'AI에게 보내지 않기', icon: 'eye', value: 'hide' },
+      'sep',
+      ...(m.swipes.length > 1 ? [{ label: '이 버전만 삭제', icon: 'trash', value: 'delswipe', danger: true }] : []),
+      { label: '메시지 삭제', icon: 'trash', value: 'delete', danger: true },
+    ]);
+    if (!v) return;
+    if (v === 'continue') continueMessage(m);
+    if (v === 'branch') branchAt(idx);
+    if (v === 'rewind') rewindTo(idx);
+    if (v === 'hide') { m.hidden = !m.hidden; await store.saveMessage(m); replaceMsg(m); }
+    if (v === 'delswipe') {
+      revertMessageEffects(m);
+      m.swipes.splice(m.swipeIndex, 1);
+      m.swipeIndex = Math.max(0, Math.min(m.swipeIndex, m.swipes.length - 1));
+      syncMessageEffects(m); await saveGame();
+      await store.saveMessage(m); replaceMsg(m); updatePreview();
+    }
+    if (v === 'delete') {
+      if (!(await confirmDialog('이 메시지를 삭제할까요?', { danger: true, okLabel: '삭제' }))) return;
+      revertMessageEffects(m); await saveGame();
+      await store.deleteMessages([m.id]);
+      S.messages.splice(idx, 1);
+      await fixSummaryAfterRemoval(idx);
+      drawMessages({ keepScroll: true }); updatePreview();
+    }
+  }
+
+  /** 요약된 범위 안의 메시지가 지워지면 요약 위치를 보정 */
+  async function fixSummaryAfterRemoval(fromIdx) {
+    const cov = S.chat.summary?.coveredCount || 0;
+    if (fromIdx < cov) { S.chat.summary.coveredCount = Math.max(0, cov - 1); await store.save('chats', S.chat); }
+  }
+
+  function editMessage(m, node) {
+    const content = node.querySelector('.msg-content');
+    const original = store.msgText(m);
+    content.classList.add('editing');
+    content.innerHTML = `<textarea class="edit-area">${esc(original)}</textarea>
+      <div class="edit-actions"><button class="btn sm" data-e="cancel">취소</button><button class="btn sm primary" data-e="save">저장</button></div>`;
+    const ta = content.querySelector('textarea');
+    autoGrow(ta, 500); ta.focus();
+    content.querySelector('[data-e=cancel]').onclick = () => replaceMsg(m);
+    content.querySelector('[data-e=save]').onclick = async () => {
+      m.swipes[m.swipeIndex].content = ta.value;
+      await store.saveMessage(m);
+      replaceMsg(m); updatePreview();
+    };
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') replaceMsg(m); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) content.querySelector('[data-e=save]').click(); });
+  }
+
+  async function branchAt(idx) {
+    const copyMsgs = S.messages.slice(0, idx + 1);
+    const nc = store.newChat({
+      ...structuredClone(S.chat), id: uid(), title: (S.chat.title || titleOf({ ch: S.chat, members: S.characters })) + ' (분기)',
+      branchedFrom: S.chat.id, pinned: false, createdAt: Date.now(),
+    });
+    if ((nc.summary?.coveredCount || 0) > copyMsgs.length) nc.summary = { text: '', coveredCount: 0, updatedAt: 0 };
+    for (const m of copyMsgs) await store.saveMessage({ ...structuredClone(m), id: uid(), chatId: nc.id });
+    for (const mem of S.memories) await store.saveMemory({ ...structuredClone(mem), id: uid(), chatId: nc.id });
+    nc.preview = store.msgText(copyMsgs[copyMsgs.length - 1]).slice(0, 80);
+    await store.save('chats', nc);
+    toast('새 채팅방으로 분기했습니다.', 'success');
+    navigate('/chat/' + nc.id);
+  }
+
+  async function rewindTo(idx) {
+    const removed = S.messages.slice(idx + 1);
+    if (!(await confirmDialog(`이 메시지 이후의 ${removed.length}개 메시지를 삭제하고 여기서부터 다시 시작할까요?\n(원본을 남기고 싶다면 "여기서 분기"를 사용하세요)`, { danger: true, okLabel: '되돌리기' }))) return;
+    for (const r of removed) revertMessageEffects(r);
+    await saveGame();
+    await store.deleteMessages(removed.map((m) => m.id));
+    S.messages = S.messages.slice(0, idx + 1);
+    if ((S.chat.summary?.coveredCount || 0) > S.messages.length) {
+      S.chat.summary = { text: '', coveredCount: 0, updatedAt: Date.now() };
+      toast('요약된 범위가 사라져 줄거리 요약을 초기화했습니다. 기억 패널에서 불필요한 기억을 정리하세요.', 'info', 6000);
+    }
+    await store.save('chats', S.chat);
+    drawMessages(); updatePreview();
+  }
+
+  async function updatePreview() {
+    const last = S.messages[S.messages.length - 1];
+    S.chat.preview = last ? store.msgText(last).replace(/[*_~`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    await store.save('chats', S.chat);
+  }
+
+  // ---------- 생성 ----------
+  function setGenerating(on) {
+    S.generating = on;
+    sendBtn.innerHTML = on ? icon('stop', 18) : icon('send', 20);
+    sendBtn.classList.toggle('stop', on);
+    sendBtn.setAttribute('aria-label', on ? '응답 중단' : '보내기');
+    el.querySelector('#speakers')?.classList.toggle('busy', on);
+  }
+
+  /** 그룹 채팅에서 다음에 말할 캐릭터 고르기: 이름이 언급된 캐릭터 → 가장 오래 말하지 않은 캐릭터 */
+  function pickSpeakers(userText, n = 1) {
+    const cs = S.characters;
+    if (cs.length <= 1) return cs.slice(0, 1);
+    const keys = (c) => [c.name, ...(c.raw?.aliases || [])].filter((k) => k && k.length >= 2);
+    const at = (c) => Math.min(...keys(c).map((k) => { const i = userText.indexOf(k); return i < 0 ? 1e9 : i; }));
+    const mentioned = cs.filter((c) => userText && at(c) < 1e9).sort((a, b) => at(a) - at(b));
+    const lastSpoke = (c) => { for (let i = S.messages.length - 1; i >= 0; i--) if (S.messages[i].characterId === c.id) return i; return -1; };
+    let rest = cs.filter((c) => !mentioned.includes(c)).sort((a, b) => lastSpoke(a) - lastSpoke(b));
+    if ((S.chat.group?.mode) === 'roundrobin') {
+      const last = [...S.messages].reverse().find((m) => m.role === 'assistant');
+      const i = cs.findIndex((c) => c.id === last?.characterId);
+      rest = [...cs.slice(i + 1), ...cs.slice(0, i + 1)].filter((c) => !mentioned.includes(c));
+    }
+    return [...mentioned, ...rest].slice(0, Math.max(1, n));
+  }
+
+  async function sendUser() {
+    if (S.generating) { S.abort?.abort(); return; }
+    const text = input.value.trim();
+    if (text) {
+      const m = store.newMessage({ chatId: S.chat.id, role: 'user', personaId: S.persona?.id || '', swipes: [{ content: text, createdAt: Date.now() }] });
+      await store.saveMessage(m);
+      S.messages.push(m);
+      input.value = ''; sessionStorage.removeItem(draftKey); fit();
+      const prevLast = S.messages[S.messages.length - 2];
+      if (prevLast) replaceMsg(prevLast);
+      msgsEl.querySelector('.sys-note:last-child')?.remove();
+      msgsEl.insertAdjacentHTML('beforeend', msgHTML(m, S.messages.length - 1));
+      scrollBottom(true);
+      await updatePreview();
+    } else if (!S.messages.length || S.messages[S.messages.length - 1].role !== 'user') {
+      // 빈 입력으로 보내기 = AI가 이어서 진행
+      return runTurn({ mode: 'narrate' });
+    }
+    if (isGroup() && S.chat.group?.mode === 'manual') { toast('말할 캐릭터를 아래에서 선택하세요.', 'info', 2000); return; }
+    const n = isGroup() ? Math.max(1, Math.min(S.characters.length, S.chat.group?.autoReplies || 1)) : 1;
+    await runTurn({ speakers: pickSpeakers(text, n) });
+  }
+
+  /** 한 차례 응답 (여러 캐릭터가 순서대로 말할 수 있음) */
+  async function runTurn({ speakers, mode = 'normal' } = {}) {
+    if (!S.characters.length) { toast('이 채팅방에 캐릭터가 없습니다. 채팅방 설정에서 캐릭터를 추가하세요.', 'error'); return; }
+    speakers = speakers || pickSpeakers('', 1);
+    for (const sp of speakers) {
+      const ok = await generateInto({ speaker: sp, mode });
+      if (!ok || S.disposed) break;
+    }
+  }
+
+  function errorBox(err, retry) {
+    const box = document.createElement('div');
+    box.className = 'err-card';
+    const isConfig = err.kind === 'config';
+    box.innerHTML = `<div>${icon('info', 18)}<b>응답을 받지 못했습니다</b></div><p>${esc(err.message)}</p>
+      ${err.detail ? `<details><summary>자세한 내용</summary><pre>${esc(err.detail)}</pre></details>` : ''}
+      <div class="row-end">${isConfig ? `<a class="btn sm" href="#/settings/api">설정 열기</a>` : ''}<button class="btn sm" data-x>닫기</button>${retry ? '<button class="btn sm primary" data-retry>다시 시도</button>' : ''}</div>`;
+    box.querySelector('[data-x]').onclick = () => box.remove();
+    box.querySelector('[data-retry]')?.addEventListener('click', () => { box.remove(); retry(); });
+    msgsEl.appendChild(box);
+    scrollBottom(true);
+  }
+
+  /**
+   * 생성 실행
+   * @param target 기존 메시지 (재생성/이어쓰기 시). 없으면 새 메시지 생성
+   */
+  async function generateInto({ speaker, mode = 'normal', target = null }) {
+    const sp = speaker || S.characters[0];
+    const gen = resolveModel({ chat: S.chat, character: sp });
+    // 재생성은 대상 메시지 이전까지만, 이어쓰기는 대상 포함
+    const history = target ? S.messages.slice(0, S.messages.indexOf(target) + (mode === 'continue' ? 1 : 0)) : S.messages;
+    S.memories = await store.getMemories(S.chat.id);
+    const prompt = buildPrompt({
+      chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds,
+      messages: history, memories: S.memories, mode, gen,
+    });
+
+    // 표시용 메시지 준비
+    let m = target;
+    let baseText = '';
+    if (!m) {
+      m = store.newMessage({ chatId: S.chat.id, role: 'assistant', characterId: sp.id, swipes: [{ content: '', createdAt: Date.now() }] });
+      const prevLast = S.messages[S.messages.length - 1];
+      S.messages.push(m);
+      if (prevLast) replaceMsg(prevLast); // 이전 마지막 메시지의 '다시 생성' 버튼 등 갱신
+      msgsEl.querySelector(':scope > .sys-note:last-child')?.remove();
+      msgsEl.insertAdjacentHTML('beforeend', msgHTML(m, S.messages.length - 1));
+    } else if (mode === 'continue') {
+      baseText = store.msgText(m);
+    } else {
+      m.swipes.push({ content: '', createdAt: Date.now() });
+      m.swipeIndex = m.swipes.length - 1;
+      replaceMsg(m);
+    }
+    const node = () => msgsEl.querySelector(`.msg[data-id="${m.id}"]`);
+    node()?.classList.add('streaming');
+    scrollBottom(true);
+
+    let acc = '';
+    let raf = 0;
+    const paint = () => {
+      raf = 0;
+      let shown = stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
+      const c = node()?.querySelector('.msg-content');
+      if (c) c.innerHTML = renderMarkdown(baseText + (baseText && shown && !/^\s/.test(shown) ? ' ' : '') + shown) + '<span class="caret"></span>';
+      scrollBottom();
+    };
+
+    setGenerating(true);
+    const ac = new AbortController();
+    S.abort = ac;
+    let result = null;
+    let error = null;
+    try {
+      result = await generate({
+        providerId: gen.providerId, model: gen.model, temperature: gen.temperature, maxTokens: gen.maxTokens, topP: gen.topP,
+        system: prompt.system, systemStatic: prompt.systemStatic, systemDynamic: prompt.systemDynamic,
+        messages: prompt.messages, signal: ac.signal, kind: 'chat', chatId: S.chat.id,
+        onDelta: (t) => { acc += t; if (!raf) raf = requestAnimationFrame(paint); },
+      });
+    } catch (e) { error = e; }
+    if (raf) cancelAnimationFrame(raf);
+    setGenerating(false);
+    S.abort = null;
+    if (S.disposed) return false;
+
+    let text = (result?.text ?? acc);
+    // 모델이 붙인 "이름:" 같은 머리말 제거 (누가 말하는지는 화면에 이미 표시됨)
+    for (const n of [sp.name, sp.raw?.aliases?.[0]]) if (n) text = stripNamePrefix(text, n);
+    text = text.replace(/^\s+/, '');
+
+    // 게임 신호 처리 (호감도, 코인, 전투) — 추가 AI 호출 없음
+    const effects = parseTags(text, { speaker: sp, characters: S.characters });
+    text = stripTags(text);
+    const met = detectMeetings(text);
+    const meta = result ? { model: gen.model, input: result.usage?.input, output: result.usage?.output, cached: result.usage?.cached, estimated: result.estimated, cost: result.cost, effects } : (effects.length ? { effects } : null);
+    if (mode === 'continue' && effects.length) {
+      const cm = m.swipes[m.swipeIndex].meta || (m.swipes[m.swipeIndex].meta = {});
+      revertMessageEffects(m);
+      cm.effects = [...(cm.effects || []), ...effects];
+    }
+    if (mode === 'continue') {
+      if (text) m.swipes[m.swipeIndex].content = baseText + (/^[\s.,!?…]/.test(text) ? '' : ' ') + text;
+    } else {
+      m.swipes[m.swipeIndex].content = text;
+      if (meta) m.swipes[m.swipeIndex].meta = meta;
+    }
+
+    const empty = !store.msgText(m).trim();
+    if (empty) {
+      // 아무것도 받지 못함 → 빈 버전/메시지 제거
+      if (!target) { S.messages.pop(); node()?.remove(); }
+      else if (mode !== 'continue') { m.swipes.pop(); m.swipeIndex = m.swipes.length - 1; replaceMsg(m); }
+    } else {
+      if (syncMessageEffects(m) || met.length) await saveGame();
+      if (met.length) toast(`새로운 인물을 알게 되었다: ${met.join(', ')}`, 'success', 3000);
+      const learned = effects.find((e) => e.type === 'skill');
+      if (learned) toast(`새 기술을 배웠다: ${learned.name} (모험가 › 기술)`, 'success', 4000);
+      await store.saveMessage(m);
+      node()?.classList.remove('streaming');
+      drawHeader();
+      replaceMsg(m);
+      await updatePreview();
+      S.chat.lastWindowStart = prompt.windowStart;
+      await store.save('chats', S.chat);
+    }
+    if (error) {
+      errorBox(error instanceof LLMError ? error : { message: error.message || String(error) },
+        () => (target ? generateInto({ speaker: sp, mode, target }) : generateInto({ speaker: sp, mode })));
+      return false;
+    }
+    if (result?.aborted) { toast('응답을 중단했습니다.', 'info', 1500); return false; }
+
+    // 백그라운드 자동 요약 (실패해도 대화에는 영향 없음)
+    maybeAutoSummarize(S.chat, prompt.windowStart, { characters: S.characters, persona: S.persona })
+      .then((r) => {
+        if (r && !r.skipped && !S.disposed) {
+          toast(`오래된 대화를 요약했습니다${r.added ? ` (새 기억 ${r.added}개)` : ''}.`, 'success', 2500);
+          store.getMemories(S.chat.id).then((mm) => { S.memories = mm; });
+        }
+      })
+      .catch((e) => { if (!S.disposed) toast('자동 요약 실패: ' + e.message, 'error', 4000); });
+    return true;
+  }
+
+  async function regenerate(m) {
+    const sp = charById(m.characterId) || S.characters[0];
+    await generateInto({ speaker: sp, mode: 'normal', target: m });
+  }
+  async function continueMessage(m) {
+    const sp = charById(m.characterId) || S.characters[0];
+    await generateInto({ speaker: sp, mode: 'continue', target: m });
+  }
+
+  /** 사용자 응답 대신 생성 → 입력창에 채워 넣음 (보내기 전 수정 가능) */
+  async function impersonate() {
+    const sp = S.characters[0];
+    const gen = resolveModel({ chat: S.chat, character: sp });
+    const prompt = buildPrompt({ chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'impersonate', gen });
+    setGenerating(true);
+    const ac = new AbortController(); S.abort = ac;
+    input.value = ''; input.placeholder = `${userName()}의 응답을 생성하는 중…`;
+    try {
+      await generate({
+        providerId: gen.providerId, model: gen.model, temperature: gen.temperature, maxTokens: Math.min(gen.maxTokens, 600), topP: gen.topP,
+        system: prompt.system, messages: prompt.messages, signal: ac.signal, kind: 'impersonate', chatId: S.chat.id,
+        onDelta: (t) => { input.value += t; fit(); },
+      });
+      input.value = stripTags(stripNamePrefix(input.value.trim(), userName()));
+    } catch (e) {
+      toast(e.message, 'error', 5000);
+    } finally {
+      setGenerating(false); S.abort = null; input.placeholder = '메시지 입력…'; fit(); input.focus();
+      sessionStorage.setItem(draftKey, input.value);
+    }
+  }
+
+  async function addNarration() {
+    const r = await modal({
+      title: '상황 설명 추가',
+      body: `<p class="muted small">장면 전환, 시간 경과, 사건 발생 등을 서술합니다. AI는 이를 이야기의 사실로 받아들입니다.</p><textarea id="narr" rows="5" placeholder="예: 그날 밤, 갑자기 성문 밖에서 종소리가 울려 퍼졌다."></textarea>`,
+      actions: [{ label: '취소', value: null }, { label: '추가', value: 'add', kind: 'primary', onClick: (mm) => { r_text = mm.querySelector('#narr').value.trim(); } }],
+    });
+    if (r !== 'add' || !r_text) return;
+    const m = store.newMessage({ chatId: S.chat.id, role: 'narrator', swipes: [{ content: r_text, createdAt: Date.now() }] });
+    await store.saveMessage(m); S.messages.push(m); drawMessages(); updatePreview();
+  }
+  let r_text = '';
+
+  // ---------- 게임: 전투 / 선물 ----------
+  async function addEventNote(text) {
+    const m = store.newMessage({ chatId: S.chat.id, role: 'narrator', swipes: [{ content: text, createdAt: Date.now() }] });
+    await store.saveMessage(m); S.messages.push(m); drawMessages(); updatePreview();
+  }
+
+  async function startBattleFromMsg(mid, i) {
+    const m = S.messages.find((x) => x.id === mid);
+    const e = m?.swipes[m.swipeIndex]?.meta?.effects?.[i];
+    if (!e || e.done || S.generating) return;
+    const mon = findMonster(e.monster, game().location);
+    const { openBattle } = await import('./battle.js');
+    openBattle(mon, {
+      onEnd: async (b) => {
+        e.done = true;
+        await store.saveMessage(m); replaceMsg(m);
+        await addEventNote(battleNote(b, userName()));
+        drawHeader();
+      },
+    });
+  }
+
+  async function giftFlow() {
+    const targets = S.characters.filter((c) => c.tier === 'main');
+    if (!targets.length) { toast('선물은 이 세계의 주요 인물에게만 줄 수 있습니다.', 'info'); return; }
+    const gifts = inventoryList().filter((x) => x.it.type === 'gift' || x.it.gift);
+    if (!gifts.length) { toast('가진 선물이 없습니다. 시장의 상점에서 살 수 있어요.', 'info'); return; }
+    let pickT = targets[0].id, pickI = gifts[0].it.id;
+    const ok = await modal({
+      title: '선물하기',
+      body: `${targets.length > 1 ? `<label class="field"><span>받을 사람</span><select id="gf-t">${targets.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>` : `<p>받을 사람: <b>${esc(targets[0].name)}</b></p>`}
+        <div class="gift-list">${gifts.map((x, k) => `<label class="gift-opt"><input type="radio" name="gf" value="${x.it.id}" ${k === 0 ? 'checked' : ''}><b>${esc(x.it.name)}</b> <span class="muted small">×${x.qty} · ${esc(x.it.desc)}</span></label>`).join('')}</div>`,
+      actions: [{ label: '취소', value: false }, { label: '선물하기', value: true, kind: 'primary', onClick: (mm) => {
+        pickT = mm.querySelector('#gf-t')?.value || targets[0].id;
+        pickI = mm.querySelector('input[name=gf]:checked')?.value;
+      } }],
+    });
+    if (!ok || !pickI) return;
+    const target = targets.find((c) => c.id === pickT);
+    const r = giveGift(rawId(target.id), pickI);
+    if (!r) return;
+    await saveGame();
+    const it = getItem(pickI);
+    const feel = { love: '몹시 기뻐하는 것 같다', like: '기뻐하는 것 같다', neutral: '담담하게 받는다', hate: '썩 내키지 않는 눈치다' }[r.kind];
+    toast(`${target.name}: 호감도 ${r.delta > 0 ? '+' : ''}${r.delta} (${feel})`, r.delta > 0 ? 'success' : 'info');
+    await addEventNote(`[${userName()}이(가) ${target.name}에게 '${it.name}'을(를) 선물했다. (${it.desc})]`);
+    drawHeader();
+    runTurn({ speakers: [target] });
+  }
+
+  // ---------- 입력 ----------
+  sendBtn.addEventListener('click', sendUser);
+  input.addEventListener('keydown', (e) => {
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && store.settings().enterToSend && !coarse) {
+      e.preventDefault(); sendUser();
+    }
+  });
+  el.querySelector('#tools').addEventListener('click', async (e) => {
+    const v = await popupMenu(e.currentTarget, [
+      { label: 'AI가 이야기 이어가기', icon: 'play', value: 'narrate', disabled: S.generating },
+      { label: '내 응답 대신 생성', icon: 'user_wand', value: 'imp', disabled: S.generating },
+      { label: '상황 설명 추가', icon: 'book', value: 'narr' },
+      { label: '선물하기', icon: 'gift', value: 'gift', disabled: S.generating || !S.characters.some((c) => c.tier === 'main') },
+      { label: '전투 (주변의 괴물)', icon: 'sword', value: 'fight', disabled: S.generating },
+      'sep',
+      { label: '기억 보기', icon: 'brain', value: 'memory' },
+      { label: '채팅방 설정', icon: 'sliders', value: 'settings' },
+    ]);
+    if (v === 'narrate') runTurn({ mode: 'narrate' });
+    if (v === 'imp') impersonate();
+    if (v === 'narr') addNarration();
+    if (v === 'gift') giftFlow();
+    if (v === 'fight') {
+      const mon = findMonster('', game().location);
+      if (!mon || game().location === 'lumenhold') { toast('루멘홀드는 안전한 곳입니다. 지도에서 다른 지역으로 이동하세요.', 'info'); return; }
+      const { openBattle } = await import('./battle.js');
+      openBattle(mon, { onEnd: async (b) => { await addEventNote(battleNote(b, userName())); drawHeader(); } });
+    }
+    if (v === 'memory' || v === 'settings') showPanel(v);
+  });
+
+  // ---------- 패널(기억/설정/프롬프트) ----------
+  function showPanel(kind) {
+    openDrawer(kind, {
+      S, el,
+      onChanged: async (what) => {
+        if (what === 'reload') { await loadContext(); drawHeader(); drawSpeakers(); drawMessages(); }
+        if (what === 'header') { await loadContext(); drawHeader(); drawSpeakers(); }
+      },
+      buildPreview: () => {
+        const sp = pickSpeakers('', 1)[0] || S.characters[0];
+        const gen = resolveModel({ chat: S.chat, character: sp });
+        return { prompt: buildPrompt({ chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'normal', gen, pendingUserText: input.value.trim() || undefined }), gen, speaker: sp };
+      },
+    });
+  }
+  el.querySelectorAll('[data-panel]').forEach((b) => b.addEventListener('click', () => showPanel(b.dataset.panel)));
+
+  game().lastChatId = S.chat.id; saveGame();
+  drawHeader();
+  drawSpeakers();
+  drawMessages();
+  if (!matchMedia('(pointer: coarse)').matches) input.focus();
+
+  // 다른 곳(사이드바 이름 변경 등)에서 채팅방이 바뀌면 반영
+  const off = store.onChange(async (type, d) => {
+    if (type === 'chats' && d?.id === S.chat.id && !d.deleted && d !== S.chat) { Object.assign(S.chat, d); drawHeader(); }
+  });
+
+  return () => { S.disposed = true; S.abort?.abort(); off(); document.querySelector('.drawer-back')?.remove(); };
+}
