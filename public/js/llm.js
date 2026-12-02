@@ -138,6 +138,7 @@ export async function generate(o) {
   let text = '';
   let usage = null;
   let aborted = false;
+  let finish = '';
   const onDelta = (t) => { text += t; o.onDelta?.(t); };
 
   const attempt = async (prm) => {
@@ -180,6 +181,7 @@ export async function generate(o) {
       } else throw e;
     }
     usage = r.usage;
+    finish = String(r.finish || '');
     if (!r.text && !text) throw new LLMError('AI가 빈 응답을 보냈습니다. 다시 생성해 보거나 최대 출력 토큰을 늘려 보세요.', { kind: 'empty' });
   } catch (e) {
     if (e.name === 'AbortError') aborted = true;
@@ -204,7 +206,9 @@ export async function generate(o) {
       kind: o.kind || 'chat', chatId: o.chatId || '', aborted, fellBack: !!fellBack,
     });
   }
-  return { text, usage, estimated, cost, aborted, model: o.model, providerId: p.id, fellBack };
+  // truncated: 최대 출력 토큰에 걸려 문장 중간에 끊김
+  const truncated = /length|max_tokens|MAX_TOKENS/i.test(finish);
+  return { text, usage, estimated, cost, aborted, model: o.model, providerId: p.id, fellBack, truncated };
 }
 
 /** 모델 목록 가져오기 */

@@ -15,7 +15,7 @@ export function usesBuiltinWorld(characters) {
   return characters.some((c) => isBuiltin(c.id) || (c.worldIds || []).includes('bi:world'));
 }
 
-export function gameSections({ characters, speaker, mode, scanText, vars }) {
+export function gameSections({ characters, speaker, mode, scanText, vars, ensemble = false }) {
   const C = content();
   const g = game();
   const out = [];
@@ -42,9 +42,10 @@ export function gameSections({ characters, speaker, mode, scanText, vars }) {
 {{user}}: Lv.${g.level}, 체력 ${hp}${g.hp < s.maxHp * 0.35 ? '(크게 다친 상태)' : ''}, 코인 ${g.coins}`, { hidden: true, dyn: true, order: 20 });
 
   // ---------- 동적: 호감도 ----------
+  const inChat = characters.filter((c) => isBuiltin(c.id) && c.tier === 'main').map((c) => c.raw);
   const targets = speaker?.narrator
-    ? C.characters.filter((c) => isMet(c.id) && (scan.includes(c.name.toLowerCase()) || (c.aliases?.[0] && scan.includes(c.aliases[0].toLowerCase()))))
-    : characters.filter((c) => isBuiltin(c.id) && c.tier === 'main').map((c) => c.raw);
+    ? [...new Set([...(ensemble ? inChat : []), ...C.characters.filter((c) => isMet(c.id) && (scan.includes(c.name.toLowerCase()) || (c.aliases?.[0] && scan.includes(c.aliases[0].toLowerCase()))))])]
+    : inChat;
   if (targets.length) {
     add('{{user}}에 대한 호감도', targets.slice(0, 6).map((c) => {
       const v = aff(c.id), l = affLevel(v);
@@ -53,9 +54,10 @@ export function gameSections({ characters, speaker, mode, scanText, vars }) {
   }
 
   // ---------- 동적: 스승이 가르칠 수 있는 기술 ----------
+  const chatTeachers = characters.filter((c) => isBuiltin(c.id)).map((c) => rawId(c.id)).filter((t) => SKILLS.some((k) => k.teacher === t));
   const teacherIds = speaker?.narrator
-    ? [...new Set(SKILLS.map((k) => k.teacher))].filter((t) => isMet(t) && scan.includes((C.charMap.get(t)?.aliases?.[0] || '@@').toLowerCase()))
-    : characters.filter((c) => isBuiltin(c.id)).map((c) => rawId(c.id)).filter((t) => SKILLS.some((k) => k.teacher === t));
+    ? [...new Set([...(ensemble ? chatTeachers : []), ...[...new Set(SKILLS.map((k) => k.teacher))].filter((t) => isMet(t) && scan.includes((C.charMap.get(t)?.aliases?.[0] || '@@').toLowerCase()))])]
+    : chatTeachers;
   for (const t of teacherIds) {
     const tc = C.charMap.get(t);
     const lines = SKILLS.filter((k) => k.teacher === t).map((k) => {
@@ -72,7 +74,7 @@ export function gameSections({ characters, speaker, mode, scanText, vars }) {
   if (speaker?.narrator) {
     // 서술자와 인물을 화면에서 구분하기 위한 출력 형식 (앱이 [이름] 줄을 이름표가 붙은 대사로 표시)
     const others = characters.filter((c) => !c.narrator).map((c) => c.name);
-    add('서술자 출력 형식 (반드시 지킬 것)', `- 너는 인물이 아니라 장면을 비추는 서술자다. 풍경·분위기·사건·주변 인물의 움직임은 *별표* 지문으로 쓴다.
+    if (!ensemble) add('서술자 출력 형식 (반드시 지킬 것)', `- 너는 인물이 아니라 장면을 비추는 서술자다. 풍경·분위기·사건·주변 인물의 움직임은 *별표* 지문으로 쓴다.
 - 다른 인물의 대사는 반드시 새 줄에서 [이름] 대사 형식으로 쓴다. 대괄호 안에는 이름만 짧게 (성 없이 부르는 이름도 됨). 예:
 *붉은 갈색 머리의 소녀가 손을 흔들며 달려온다.*
 [카야] 야! 거기 신입생! 길 잃었지?
@@ -80,7 +82,8 @@ export function gameSections({ characters, speaker, mode, scanText, vars }) {
 - 서술자 자신의 목소리로 {{user}}에게 말을 걸지 말고, {{user}}의 대사·행동·생각도 쓰지 않는다.${others.length ? `
 - 이 채팅방에는 ${others.join(', ')}이(가) 직접 참여해 스스로 말한다. 이 인물의 대사·행동·속마음은 절대 쓰지 말고, 그 인물이 반응할 여지를 남긴 채 장면만 서술한다.` : ''}`, { dyn: true, order: 21.9 });
 
-    const present = C.characters.filter((c) => (c.chapter || 1) <= g.chapter && (scan.includes(c.name.toLowerCase()) || (c.aliases?.[0] && scan.includes(c.aliases[0].toLowerCase()))));
+    const joined = new Set(characters.map((c) => rawId(c.id)));
+    const present = C.characters.filter((c) => !joined.has(c.id) && (c.chapter || 1) <= g.chapter && (scan.includes(c.name.toLowerCase()) || (c.aliases?.[0] && scan.includes(c.aliases[0].toLowerCase()))));
     const cards = present.slice(0, 3).map((c) => characterCard({ name: c.name, basic: c.basic, personality: c.personality, speech: c.speech, relationship: c.relationship, knowledge: c.knowledge }, vars, true) + (c.child ? '\n(어린아이: 보호 대상)' : ''));
     if (cards.length) add('이 장면의 주요 인물', cards.join('\n\n'), { hidden: true, dyn: true, order: 22 });
     const nearbyMain = C.characters.filter((c) => c.region === g.location && (c.chapter || 1) <= g.chapter && !present.includes(c)).slice(0, 6);

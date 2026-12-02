@@ -148,7 +148,7 @@ async function settingsPanel(body, { S, onChanged, close }) {
   const chars = [builtinChar('bi:narrator'), ...metMains(), ...metMinors(), ...userChars];
   await store.preloadImages(chars.map((c) => c.avatar));
   const ch = S.chat;
-  const g = ch.group || { mode: 'auto', autoReplies: 1 };
+  const g = ch.group || {};
   body.innerHTML = `
     <section>
       <label class="field"><span>채팅방 이름</span><input id="cs-title" value="${esc(ch.title || '')}" placeholder="비워두면 캐릭터 이름"></label>
@@ -159,12 +159,9 @@ async function settingsPanel(body, { S, onChanged, close }) {
       <h4>참여 캐릭터</h4>
       <div class="checks">${chars.map((c) => `<label class="check av-check"><input type="checkbox" class="cs-char" value="${c.id}" ${ch.characterIds.includes(c.id) ? 'checked' : ''}> ${avatarHTML(c.avatar, c.name, 24)} ${esc(c.name)}</label>`).join('')}</div>
       <div id="cs-group" class="${ch.characterIds.length > 1 ? '' : 'hidden'}">
-        <label class="field"><span>그룹 채팅 발언 방식</span><select id="cs-mode">
-          <option value="auto" ${g.mode === 'auto' ? 'selected' : ''}>자동 (이름이 불린 캐릭터 → 오래 말하지 않은 캐릭터)</option>
-          <option value="roundrobin" ${g.mode === 'roundrobin' ? 'selected' : ''}>순서대로 돌아가며</option>
-          <option value="manual" ${g.mode === 'manual' ? 'selected' : ''}>직접 선택 (메시지 보낸 뒤 캐릭터를 눌러 발언)</option>
-        </select></label>
-        <label class="field"><span>메시지 하나에 응답할 캐릭터 수</span><input type="number" id="cs-replies" min="1" max="10" value="${g.autoReplies || 1}"></label>
+        <label class="field"><span>한 번에 말할 수 있는 최대 인물 수</span><select id="cs-max">
+          ${[1, 2, 3].map((n) => `<option value="${n}" ${(g.maxSpeakers || 3) === n ? 'selected' : ''}>최대 ${n}명</option>`).join('')}
+        </select><small>누가 말할지는 AI가 대화 흐름을 보고 정합니다. 한 명만 답할 때도 있어요. 여러 명이 말해도 AI 호출은 한 번이라 비용은 같습니다.</small></label>
       </div>
     </section>
     <section>
@@ -206,7 +203,7 @@ async function settingsPanel(body, { S, onChanged, close }) {
     Object.assign(ch, {
       title: body.querySelector('#cs-title').value.trim(),
       personaId: body.querySelector('#cs-persona').value,
-      group: { mode: body.querySelector('#cs-mode').value, autoReplies: Math.max(1, +body.querySelector('#cs-replies').value || 1) },
+      group: { ...(ch.group || {}), maxSpeakers: +body.querySelector('#cs-max').value || 3 },
       modelOverride: mp.get(),
       authorNote: body.querySelector('#cs-note').value,
       worldIds: [...body.querySelectorAll('.cs-world:checked')].map((x) => x.value),

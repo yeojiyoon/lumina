@@ -35,6 +35,19 @@ function replyFor(body, sys) {
   if (/서약 파쇄/.test(lastText)) tags += '\n[[기술 서약 파쇄]]';
   else if (/가르쳐/.test(lastText)) tags += '\n[[기술 쇠망치 베기]]';
   if (/루시앙 이야기/.test(lastText)) tags += '\n*멀리서 루시앙이 이쪽을 노려본다.*';
+  // 그룹 채팅(여러 인물 장면): 참여자 목록의 @이름으로 1~2명이 말하는 형식
+  if (/여러 인물 장면/.test(sys)) {
+    const names = [...sys.matchAll(/\(@([^)]+)\)/g)].map((m) => m[1]).filter((n) => n !== '서술자');
+    const nar = /\(@서술자\)/.test(sys);
+    const two = /둘 다|모두/.test(lastText);
+    let out = '';
+    if (nar && /둘러/.test(lastText)) out += `@서술자\n*바람이 분다.*\n[경비병] 지나가시오.\n`;
+    const first = names.find((n) => lastText.includes(n)) || names[0] || '인물';
+    const second = names.find((n) => n !== first);
+    out += `@${first}\n*씩 웃는다* (테스트 응답 ${counter}) 나야!\n`;
+    if (two && second) out += `@${second}\n*팔짱을 낀다* …시끄럽군.\n`;
+    return out.trim() + tags;
+  }
   return `*고개를 살짝 기울이며* (테스트 응답 ${counter}) ${String(lastText).replace(/[\[\]]/g, '').slice(0, 24)}… 그렇구나. *잠시 생각에 잠긴다*${tags}`;
 }
 

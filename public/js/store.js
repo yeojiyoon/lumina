@@ -18,7 +18,8 @@ export const DEFAULT_MAIN_PROMPT =
 [출력 형식]
 - 행동·표정·지문·속마음은 *별표*로 감싸고, 대사는 따옴표 없이 그대로 씁니다. 예: *책을 덮으며* 왔어? 기다리고 있었어. *살짝 웃는다*
 - 이름, "응답:", 해설 같은 머리말 없이 바로 본문만 씁니다.
-- 특별한 요청이 없으면 한국어로, 짧고 생생하게 (1~3문단).
+- 길이: 한 번에 2~3문단 이내로 쓰고, 문장은 항상 끝까지 맺습니다. 가벼운 대화나 빠르게 주고받는 장면에서는 한두 문장의 짧은 답이 더 좋습니다. 묘사를 길게 늘어놓지 말고 {{user}}가 반응할 차례를 남기세요.
+- 특별한 요청이 없으면 한국어로 씁니다.
 [연기]
 - {{char}}의 성격·말투·가치관·관계를 일관되게 유지하고, {{user}}의 대사·행동·생각은 대신 쓰지 마세요.
 - 빛바랜 금빛 하늘, 폐허, 잿불의 쓸쓸하고 장엄한 분위기 속에서도 사람 사이의 따뜻한 순간을 놓치지 마세요.
@@ -29,9 +30,11 @@ export const DEFAULT_MAIN_PROMPT =
 
 // 이전 버전의 기본 지침(사용자가 고치지 않았다면 새 기본값으로 교체)
 const OLD_DEFAULT_PROMPTS = ['당신은 사용자와 함께', '당신은 끝나지 않는 황혼에 잠긴 다크 판타지 세계에서 {{user}}와 함께 이야기를 만들어 가는 롤플레이 파트너입니다. {{char}}을(를) 연기하세요.\n- {{char}}의 성격'];
-const isOldDefault = (t) => OLD_DEFAULT_PROMPTS.some((p) => t.startsWith(p)) || t === DEFAULT_MAIN_PROMPT.split('\n[관계]')[0];
+// 바로 이전 버전(4)의 기본 지침: 고치지 않았다면 새 기본값으로 교체
+const PREV_DEFAULT = DEFAULT_MAIN_PROMPT.replace("- 길이: 한 번에 2~3문단 이내로 쓰고, 문장은 항상 끝까지 맺습니다. 가벼운 대화나 빠르게 주고받는 장면에서는 한두 문장의 짧은 답이 더 좋습니다. 묘사를 길게 늘어놓지 말고 {{user}}가 반응할 차례를 남기세요.\n- 특별한 요청이 없으면 한국어로 씁니다.", "- 특별한 요청이 없으면 한국어로, 짧고 생생하게 (1~3문단).");
+const isOldDefault = (t) => OLD_DEFAULT_PROMPTS.some((p) => t.startsWith(p)) || t === DEFAULT_MAIN_PROMPT.split('\n[관계]')[0] || t === PREV_DEFAULT || t === PREV_DEFAULT.split('\n[관계]')[0];
 
-export const SETTINGS_SCHEMA = 4;
+export const SETTINGS_SCHEMA = 5;
 
 export const DEFAULT_SETTINGS = {
   schema: SETTINGS_SCHEMA,
@@ -47,7 +50,7 @@ export const DEFAULT_SETTINGS = {
     providerId: '',
     model: '',
     temperature: 0.9,
-    maxTokens: 800,
+    maxTokens: 1200,          // 답변 길이는 지침으로 조절하고, 이 값은 중간에 끊기지 않을 만큼 넉넉하게
     topP: 1,
     contextTokens: 32000,     // 모델이 받을 수 있는 최대 입력 길이(대략)
     historyTokens: 4000,      // 최근 대화에 사용할 토큰 예산 (비용 절약)
@@ -103,6 +106,8 @@ export async function loadSettings() {
       memory: { summarizeBatch: 20, maxRetrieved: 6 }, lorebook: { scanDepth: 4, budgetTokens: 1000 },
     });
   }
+  // 버전 5: 최대 출력 800 → 1200 (짧은 답은 지침으로, 문장 중간 끊김 방지)
+  if (oldSchema < 5 && row && settingsCache.gen.maxTokens <= 800) settingsCache = deepMerge(settingsCache, { gen: { maxTokens: 1200 } });
   if (oldSchema < SETTINGS_SCHEMA && row) await db.put('kv', { key: 'settings', value: settingsCache });
   return settingsCache;
 }
@@ -194,7 +199,7 @@ export function newChat(partial = {}) {
   return {
     id: uid(), title: '', characterIds: [], personaId: '', worldIds: [],
     modelOverride: null, bg: '',
-    group: { mode: 'auto', autoReplies: 1 }, // manual | auto | roundrobin
+    group: { maxSpeakers: 3 }, // 그룹 채팅: 한 번의 응답에서 말할 수 있는 최대 인물 수 (누가 말할지는 AI가 정함)
     summary: { text: '', coveredCount: 0, updatedAt: 0 },
     lastWindowStart: 0,
     authorNote: '',

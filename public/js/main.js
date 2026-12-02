@@ -63,7 +63,16 @@ async function route() {
   try { cleanup?.(); } catch (e) { console.error(e); }
   cleanup = null;
   const main = document.getElementById('main');
-  const mod = await r.view();
+  let mod;
+  try {
+    // 느린 데이터망·새 버전 배포 직후에는 화면 파일을 못 받아올 수 있음 → 잠깐 뒤 한 번 더 시도
+    mod = await r.view().catch(() => new Promise((res) => setTimeout(res, 1200)).then(() => r.view()));
+  } catch (e) {
+    console.error(e);
+    if (token !== routeToken) return;
+    main.innerHTML = `<div class="page"><div class="empty"><h3>화면 파일을 받아오지 못했습니다</h3><p>인터넷 연결이 느리거나 방금 새 버전이 올라온 경우입니다. 새로고침하면 대부분 해결됩니다.</p><button class="btn primary" onclick="location.reload()">새로고침</button></div></div>`;
+    return;
+  }
   if (token !== routeToken) return; // 그 사이 다른 화면으로 이동함
   main.scrollTop = 0;
   main.innerHTML = '';
@@ -201,6 +210,7 @@ async function onboarding() {
 window.addEventListener('unhandledrejection', (e) => {
   console.error(e.reason);
   const msg = e.reason?.message || String(e.reason || '');
+  if (msg && /dynamically imported module|Importing a module script failed/i.test(msg)) return; // 화면 쪽에서 안내
   if (msg && !/AbortError|aborted/i.test(msg)) toast('오류: ' + msg.slice(0, 160), 'error', 5000);
 });
 

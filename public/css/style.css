@@ -809,3 +809,21 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .md .say-text > :first-child { margin-top: 0; }
 .md .say-text > :last-child { margin-bottom: 0; }
 [data-bubble="flat"] .msg.narr .msg-content { padding: 12px 6px; }
+
+/* ---------- 그룹 채팅: 한 응답 안의 여러 인물 ---------- */
+.msg.ensemble .msg-body { max-width: 100%; width: 100%; }
+.msg.ensemble > .msg-body > .msg-content { background: transparent; border: 0; padding: 0; border-radius: 0; }
+.msg.ensemble .ens-seg { display: flex; gap: 10px; margin-bottom: 10px; }
+.msg.ensemble .ens-seg:last-child { margin-bottom: 0; }
+.msg.ensemble .seg-body { min-width: 0; max-width: min(680px, 86%); display: flex; flex-direction: column; }
+.msg.ensemble .seg-bubble { padding: 10px 14px; border-radius: 10px; border-top-left-radius: 6px; background: var(--bubble-ai); border: 1px solid var(--border); word-break: break-word; overflow-wrap: anywhere; }
+.msg.ensemble .seg-bubble > :first-child { margin-top: 0; }
+.msg.ensemble .seg-bubble > :last-child { margin-bottom: 0; }
+.msg.ensemble .ens-seg.narr { display: block; margin: 6px 0 12px; }
+.msg.ensemble .ens-seg.narr .msg-name { justify-content: center; letter-spacing: .12em; color: var(--accent); }
+.msg.ensemble .ens-seg.narr .msg-name b::before, .msg.ensemble .ens-seg.narr .msg-name b::after { content: '—'; opacity: .45; margin: 0 .5em; font-weight: normal; }
+.msg.ensemble .ens-seg.narr .seg-bubble { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 40%); border: 0; border-top: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 0; padding: 10px 6px; }
+.msg.ensemble .msg-foot { padding-left: 44px; }
+.msg.ensemble .fx-row { padding-left: 44px; }
+.msg.ensemble .msg-content.editing { width: 100%; }
+[data-bubble="flat"] .msg.ensemble .seg-bubble { background: transparent; border: 0; padding: 2px 4px; }

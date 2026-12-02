@@ -9,6 +9,7 @@
 // 그 뒤에 최근 대화를 토큰 예산 안에서 최대한 많이 붙인다.
 // → 전체 대화를 매번 보내지 않으므로 대화가 길어져도 비용이 일정하게 유지된다.
 // =============================================================
+import { ensembleRules, tagName } from './ensemble.js';
 import { settings, WORLD_FIELDS, msgText } from './store.js';
 import { estimateTokens } from './tokens.js';
 import { fillVars } from './utils.js';
@@ -123,9 +124,12 @@ const MEMORY_LABEL = { fact: '정보', event: '사건', relationship: '관계', 
  */
 export function buildPrompt(ctx) {
   const s = settings();
-  const { chat, characters, speaker, persona, worlds = [], memories = [], mode = 'normal' } = ctx;
+  const { chat, characters, persona, worlds = [], memories = [], mode = 'normal' } = ctx;
   const isGroup = characters.length > 1;
-  const vars = { char: speaker?.name || '', user: persona?.name || '사용자' };
+  // ensemble: 그룹 채팅에서 AI 호출 한 번으로 여러 인물이 함께 응답 (누가 말할지는 AI가 정함)
+  const ensemble = !!ctx.ensemble && isGroup && mode !== 'impersonate';
+  const speaker = ensemble ? null : ctx.speaker;
+  const vars = { char: ensemble ? characters.map((c) => c.name).join(', ') : (speaker?.name || ''), user: persona?.name || '사용자' };
   const allMsgs = ctx.messages.filter((m) => !m.hidden);
 
   // 키워드 검색 범위: 최근 N개 메시지
@@ -147,7 +151,9 @@ export function buildPrompt(ctx) {
   } else {
     add('기본 지침', fillVars(s.prompt.main || '', vars));
   }
-  if (isGroup && mode !== 'impersonate') {
+  if (ensemble) {
+    add('여러 인물 장면 (응답 형식)', fillVars(ensembleRules(characters, chat?.group?.maxSpeakers || 3), vars), { dyn: true });
+  } else if (isGroup && mode !== 'impersonate') {
     add('그룹 채팅', fillVars(`이 대화는 여러 캐릭터가 함께하는 그룹 채팅입니다. 참여자: ${characters.map((c) => c.name).join(', ')}, 그리고 {{user}}.
 이번 응답에서 당신은 오직 {{char}}만 연기합니다. 다른 캐릭터의 대사나 행동은 쓰지 마세요. 응답 앞에 이름을 붙이지 마세요.
 각 캐릭터의 성격, 말투, 서로의 관계를 일관되게 유지하세요.`, vars), { dyn: true });
@@ -156,20 +162,30 @@ export function buildPrompt(ctx) {
   // 2. 세계관 (사용자 세계관의 '항상 포함' 항목) + 내장 세계관
   const { core, lore } = selectWorldInfo(worlds, scanText, vars);
   add('세계관', core);
-  const game = builtinWorld ? gameSections({ characters, speaker, mode, scanText, vars }) : [];
+  const game = builtinWorld ? gameSections({ characters, speaker: ensemble ? (characters.find((c) => c.narrator) || null) : speaker, mode, scanText, vars, ensemble }) : [];
   for (const x of game.filter((x) => !x.dyn)) sections.push(x);
 
   // 3. 캐릭터 (내장 인물의 설정은 숨김 처리)
-  if (speaker) add(isGroup ? `캐릭터: ${speaker.name} (이번 응답의 화자)` : `캐릭터: ${speaker.name}`, characterCard(speaker, vars), { hidden: !!speaker.builtin && !speaker.narrator });
-  if (speaker?.narrator && speaker.instructions) add('서술자 지침', fillVars(speaker.instructions, vars));
-  if (isGroup) for (const c of characters) if (c.id !== speaker?.id) add(`다른 참여자: ${c.name}`, characterCard(c, { ...vars, char: c.name }, true), { hidden: !!c.builtin, dyn: true });
+  if (ensemble) {
+    // 함께 연기할 모든 참여자의 설정 (참여자 구성이 같으면 매번 같은 내용 → 캐싱됨)
+    for (const c of characters) {
+      const cv = { ...vars, char: c.name };
+      add(`인물: ${c.name} (@${tagName(c)})`, characterCard(c, cv), { hidden: !!c.builtin && !c.narrator });
+      if (c.narrator && c.instructions) add('서술자 지침', fillVars(c.instructions, cv));
+    }
+  } else {
+    if (speaker) add(isGroup ? `캐릭터: ${speaker.name} (이번 응답의 화자)` : `캐릭터: ${speaker.name}`, characterCard(speaker, vars), { hidden: !!speaker.builtin && !speaker.narrator });
+    if (speaker?.narrator && speaker.instructions) add('서술자 지침', fillVars(speaker.instructions, vars));
+    if (isGroup) for (const c of characters) if (c.id !== speaker?.id) add(`다른 참여자: ${c.name}`, characterCard(c, { ...vars, char: c.name }, true), { hidden: !!c.builtin, dyn: true });
+  }
 
   // 4. 페르소나
   if (persona) add(`사용자({{user}}) 정보`.replace('{{user}}', vars.user), personaCard(persona, vars));
 
   // 5. 대화 예시 + 고정 지침 (정적)
-  if (speaker?.examples?.trim() && mode !== 'impersonate') add(`${speaker.name}의 대화 예시 (말투 참고용, 실제 있었던 일 아님)`, fillVars(speaker.examples, vars), { hidden: !!speaker.builtin });
-  const fixedExtra = [s.prompt.extra, speaker?.narrator ? '' : speaker?.instructions].filter((x) => x && x.trim()).map((x) => fillVars(x, vars)).join('\n');
+  const actors = ensemble ? characters : (speaker ? [speaker] : []);
+  if (mode !== 'impersonate') for (const c of actors) if (c.examples?.trim()) add(`${c.name}의 대화 예시 (말투 참고용, 실제 있었던 일 아님)`, fillVars(c.examples, { ...vars, char: c.name }), { hidden: !!c.builtin });
+  const fixedExtra = [s.prompt.extra, ...actors.filter((c) => !c.narrator).map((c) => c.instructions)].filter((x) => x && x.trim()).map((x) => fillVars(x, vars)).join('\n');
   add('추가 지침', fixedExtra);
 
   // ----- 여기부터 동적 -----
@@ -214,10 +230,17 @@ export function buildPrompt(ctx) {
   const maxMsgs = s.gen.maxHistoryMessages || 60;
   const charName = (id) => characters.find((c) => c.id === id)?.name || '캐릭터';
 
+  const charOf = (id) => characters.find((c) => c.id === id);
   const toApi = (m) => {
     const text = fillVars(msgText(m), vars);
     if (m.role === 'user') return { role: 'user', content: text };
     if (m.role === 'narrator') return { role: 'user', content: `[상황 설명] ${text}` };
+    if (ensemble) {
+      // 여러 인물 응답은 그대로(@이름 형식), 한 인물 응답은 @이름을 붙여 같은 형식으로
+      if (m.ensemble) return { role: 'assistant', content: text };
+      const c = charOf(m.characterId);
+      return { role: 'assistant', content: `@${c ? tagName(c) : '인물'}\n${text}` };
+    }
     if (isGroup && m.characterId !== speaker?.id) return { role: 'assistant', content: `${charName(m.characterId)}: ${text}` };
     if (isGroup && mode === 'impersonate') return { role: 'assistant', content: `${charName(m.characterId)}: ${text}` };
     return { role: 'assistant', content: text };
@@ -240,10 +263,14 @@ export function buildPrompt(ctx) {
   if (mode === 'continue') {
     history.push({ role: 'user', content: '[직전 응답이 중간에 끊겼습니다. 이미 쓴 내용을 반복하지 말고, 끊긴 지점에서 바로 이어서 작성하세요.]' });
   } else if (mode === 'narrate') {
-    history.push({ role: 'user', content: fillVars('[{{user}}는 잠시 말없이 상황을 지켜봅니다. {{char}}이(가) 먼저 행동하거나 말을 걸며 이야기를 자연스럽게 진행하세요.]', vars) });
+    history.push({ role: 'user', content: ensemble
+      ? fillVars('[{{user}}는 잠시 말없이 상황을 지켜봅니다. 인물들이 먼저 행동하거나 말을 걸며 이야기를 자연스럽게 진행하세요.]', vars)
+      : fillVars('[{{user}}는 잠시 말없이 상황을 지켜봅니다. {{char}}이(가) 먼저 행동하거나 말을 걸며 이야기를 자연스럽게 진행하세요.]', vars) });
   } else if (mode === 'impersonate') {
     // 역할을 바꿔 보이도록: 사용자 메시지는 그대로 두고 마지막에 지시
     history.push({ role: 'user', content: fillVars('[위 대화에 이어질 {{user}}의 다음 대사/행동을 {{user}}의 입장에서 작성하세요.]', vars) });
+  } else if (ensemble && history.length && history[history.length - 1].role === 'assistant') {
+    history.push({ role: 'user', content: '[이어서 장면을 진행하세요.]' });
   } else if (isGroup && history.length && history[history.length - 1].role === 'assistant') {
     history.push({ role: 'user', content: fillVars('[{{char}}의 차례입니다.]', vars) });
   }

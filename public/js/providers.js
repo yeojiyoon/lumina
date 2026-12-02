@@ -83,7 +83,9 @@ export function buildRequest(p, { model, system, systemStatic, systemDynamic, me
     const contents = normalizeMessages(messages, true).map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }],
     }));
-    const body = { contents, generationConfig: { maxOutputTokens: maxTokens } };
+    // Gemini 2.5/3 계열은 '생각' 토큰도 출력 한도에 포함됨 → 답변이 중간에 끊기지 않게 여유분 추가 (실제 쓴 만큼만 과금)
+    const thinks = /gemini-(2\.5|[3-9])/i.test(model || '');
+    const body = { contents, generationConfig: { maxOutputTokens: maxTokens + (thinks ? 1024 : 0) } };
     if (!omitSampling) { body.generationConfig.temperature = temperature; if (topP < 1) body.generationConfig.topP = topP; }
     if (system) body.systemInstruction = { parts: [{ text: system }] };
     // 롤플레이 특성상 과도한 차단을 줄이기 위해 가장 낮은 차단 단계로 설정 (서비스 정책은 그대로 적용됨)
@@ -103,7 +105,10 @@ export function buildRequest(p, { model, system, systemStatic, systemDynamic, me
   msgs.push(...normalizeMessages(messages, false));
   const body = { model, messages: msgs, stream };
   // OpenAI 최신 모델은 max_tokens 대신 max_completion_tokens를 사용
-  if (p.type === 'openai') body.max_completion_tokens = maxTokens; else body.max_tokens = maxTokens;
+  // 추론(생각)형 모델은 생각 토큰도 한도에 포함됨 → 답변이 끊기지 않게 여유분 추가 (실제 쓴 만큼만 과금)
+  const thinks = /gemini-(2\.5|[3-9])|reasoner|deepseek-r1|(^|\/)o[1-9]|gpt-5|thinking|grok-[3-9]/i.test(model || '');
+  const outCap = maxTokens + (thinks ? 1024 : 0);
+  if (p.type === 'openai') body.max_completion_tokens = outCap; else body.max_tokens = outCap;
   if (!omitSampling) { body.temperature = temperature; if (topP < 1) body.top_p = topP; }
   if (stream && p.type !== 'custom') body.stream_options = { include_usage: true };
   const headers = { 'content-type': 'application/json' };

@@ -21,6 +21,7 @@ import { game, saveGame, markMet, inventoryList, giveGift } from '../game/state.
 import { findMonster } from '../game/combat.js';
 import { item as getItem } from '../game/content.js';
 import { pickModelSheet } from './model-sheet.js';
+import { splitEnsemble, speakersOf } from '../ensemble.js';
 import { formatKRW, budgetStatus } from '../budget.js';
 
 const PAGE = 80;
@@ -107,18 +108,8 @@ export async function render(el, [chatId]) {
     el.querySelector('.chat-bg').style.backgroundImage = bgUrl ? `url(${bgUrl})` : '';
   }
 
-  function drawSpeakers() {
-    const box = el.querySelector('#speakers');
-    if (!isGroup()) { box.classList.add('hidden'); return; }
-    box.classList.remove('hidden');
-    const mode = S.chat.group?.mode || 'auto';
-    box.innerHTML = `<span class="muted small">${mode === 'manual' ? '말할 캐릭터 선택:' : '바로 말하게 하기:'}</span>` + S.characters.map((c) =>
-      `<button class="speaker" data-speak="${c.id}" title="${esc(c.name)}이(가) 말하기">${avatarHTML(c.avatar, c.name, 28)}<span>${esc(c.name)}</span></button>`).join('');
-    box.querySelectorAll('[data-speak]').forEach((b) => b.onclick = () => {
-      if (S.generating) return;
-      runTurn({ speakers: [charById(b.dataset.speak)] });
-    });
-  }
+  // 그룹 채팅에서 누가 말할지는 AI가 정한다 (직접 고르는 버튼 없음)
+  function drawSpeakers() { el.querySelector('#speakers')?.classList.add('hidden'); }
 
   // ---------- 메시지 렌더링 ----------
   function nameOf(m) {
@@ -137,6 +128,26 @@ export async function render(el, [chatId]) {
   /** 서술자(이야기 모드)의 응답인지 — 서술자 메시지는 책 페이지처럼, 인물 대사는 이름표로 구분해 표시 */
   const isNarr = (m) => m.role === 'assistant' && !!charById(m.characterId)?.narrator;
 
+  /**
+   * 여러 인물 응답 표시: "@이름"으로 나뉜 부분마다 그 인물의 프로필 사진·이름이 달린 말풍선
+   * (서술자 부분은 책 페이지 형식, 참여자가 아닌 인물은 이름 첫 글자 아바타)
+   */
+  function renderEnsemble(text, ts, streaming = false) {
+    const segs = splitEnsemble(text, S.characters);
+    if (!segs.length) return streaming ? '' : '';
+    return segs.map((g, i) => {
+      const c = g.c;
+      if (c?.narrator || g.scene) {
+        return `<div class="ens-seg narr">${c ? `<div class="msg-name"><b>${esc(c.name)}</b></div>` : ''}<div class="seg-bubble">${renderNarration(g.text)}</div></div>`;
+      }
+      const av = c ? avatarHTML(c.avatar, c.name, 34) : avatarHTML('', g.name, 34);
+      return `<div class="ens-seg">
+        <div class="msg-av">${av}</div>
+        <div class="seg-body"><div class="msg-name"><b>${esc(c?.name || g.name)}</b>${i === 0 && ts ? `<time>${formatTime(ts)}</time>` : ''}</div>
+        <div class="seg-bubble">${renderMarkdown(g.text)}</div></div></div>`;
+    }).join('');
+  }
+
   function msgHTML(m, idx) {
     const sw = m.swipes || [];
     const cur = sw[m.swipeIndex] || { content: '' };
@@ -144,11 +155,12 @@ export async function render(el, [chatId]) {
     const showSwipe = m.role === 'assistant' && (sw.length > 1 || lastAssistant);
     const meta = cur.meta;
     const narr = isNarr(m);
-    return `<div class="msg ${m.role} ${narr ? 'narr' : ''} ${m.hidden ? 'hidden-msg' : ''}" data-id="${m.id}">
-      <div class="msg-av">${avatarOf(m)}</div>
+    const ens = !!m.ensemble;
+    return `<div class="msg ${m.role} ${narr ? 'narr' : ''} ${ens ? 'ensemble' : ''} ${m.hidden ? 'hidden-msg' : ''}" data-id="${m.id}">
+      ${ens ? '' : `<div class="msg-av">${avatarOf(m)}</div>`}
       <div class="msg-body">
-        <div class="msg-name"><b>${esc(nameOf(m))}</b><time>${formatTime(cur.createdAt || m.createdAt)}</time>${m.hidden ? '<i class="tag">AI 제외</i>' : ''}</div>
-        <div class="msg-content md">${(narr ? renderNarration : renderMarkdown)(stripTags(cur.content))}</div>
+        ${ens ? (m.hidden ? '<div class="msg-name"><i class="tag">AI 제외</i></div>' : '') : `<div class="msg-name"><b>${esc(nameOf(m))}</b><time>${formatTime(cur.createdAt || m.createdAt)}</time>${m.hidden ? '<i class="tag">AI 제외</i>' : ''}</div>`}
+        <div class="msg-content md">${ens ? renderEnsemble(stripTags(cur.content), cur.createdAt || m.createdAt) : (narr ? renderNarration : renderMarkdown)(stripTags(cur.content))}</div>
         ${effectChips(cur.meta?.effects, m.id)}
         <div class="msg-foot">
           ${showSwipe ? `<span class="swipe">
@@ -372,14 +384,14 @@ export async function render(el, [chatId]) {
       // 빈 입력으로 보내기 = AI가 이어서 진행
       return runTurn({ mode: 'narrate' });
     }
-    if (isGroup() && S.chat.group?.mode === 'manual') { toast('말할 캐릭터를 아래에서 선택하세요.', 'info', 2000); return; }
-    const n = isGroup() ? Math.max(1, Math.min(S.characters.length, S.chat.group?.autoReplies || 1)) : 1;
-    await runTurn({ speakers: pickSpeakers(text, n) });
+    await runTurn({});
   }
 
   /** 한 차례 응답 (여러 캐릭터가 순서대로 말할 수 있음) */
   async function runTurn({ speakers, mode = 'normal' } = {}) {
     if (!S.characters.length) { toast('이 채팅방에 캐릭터가 없습니다. 채팅방 설정에서 캐릭터를 추가하세요.', 'error'); return; }
+    // 그룹 채팅: AI 호출 한 번으로, 장면에 맞는 인물(최대 설정 인원)이 알아서 말함
+    if (!speakers && isGroup()) return generateInto({ speaker: S.characters.find((c) => !c.narrator) || S.characters[0], mode, ensemble: true });
     speakers = speakers || pickSpeakers('', 1);
     for (const sp of speakers) {
       const ok = await generateInto({ speaker: sp, mode });
@@ -404,8 +416,9 @@ export async function render(el, [chatId]) {
    * 생성 실행
    * @param target 기존 메시지 (재생성/이어쓰기 시). 없으면 새 메시지 생성
    */
-  async function generateInto({ speaker, mode = 'normal', target = null, modelOnce = null }) {
+  async function generateInto({ speaker, mode = 'normal', target = null, modelOnce = null, ensemble = false }) {
     const sp = speaker || S.characters[0];
+    ensemble = ensemble && isGroup();
     // modelOnce: 이번 한 번만 다른 모델로 생성 (다른 모델로 다시 생성)
     const gen = modelOnce ? { ...resolveModel({ chat: S.chat, character: sp }), ...modelOnce } : resolveModel({ chat: S.chat, character: sp });
     // 재생성은 대상 메시지 이전까지만, 이어쓰기는 대상 포함
@@ -413,14 +426,14 @@ export async function render(el, [chatId]) {
     S.memories = await store.getMemories(S.chat.id);
     const prompt = buildPrompt({
       chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds,
-      messages: history, memories: S.memories, mode, gen,
+      messages: history, memories: S.memories, mode, gen, ensemble,
     });
 
     // 표시용 메시지 준비
     let m = target;
     let baseText = '';
     if (!m) {
-      m = store.newMessage({ chatId: S.chat.id, role: 'assistant', characterId: sp.id, swipes: [{ content: '', createdAt: Date.now() }] });
+      m = store.newMessage({ chatId: S.chat.id, role: 'assistant', characterId: sp.id, ...(ensemble ? { ensemble: true } : {}), swipes: [{ content: '', createdAt: Date.now() }] });
       const prevLast = S.messages[S.messages.length - 1];
       S.messages.push(m);
       if (prevLast) replaceMsg(prevLast); // 이전 마지막 메시지의 '다시 생성' 버튼 등 갱신
@@ -441,9 +454,10 @@ export async function render(el, [chatId]) {
     let raf = 0;
     const paint = () => {
       raf = 0;
-      let shown = stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
+      let shown = ensemble ? stripTags(acc) : stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
       const c = node()?.querySelector('.msg-content');
-      if (c) c.innerHTML = (sp.narrator ? renderNarration : renderMarkdown)(baseText + (baseText && shown && !/^\s/.test(shown) ? ' ' : '') + shown) + '<span class="caret"></span>';
+      const full = baseText + (baseText && shown && !/^\s/.test(shown) ? (ensemble ? '\n' : ' ') : '') + shown;
+      if (c) c.innerHTML = (ensemble ? renderEnsemble(full, m.createdAt, true) : (sp.narrator ? renderNarration : renderMarkdown)(full)) + '<span class="caret"></span>';
       scrollBottom();
     };
 
@@ -467,11 +481,15 @@ export async function render(el, [chatId]) {
 
     let text = (result?.text ?? acc);
     // 모델이 붙인 "이름:" 같은 머리말 제거 (누가 말하는지는 화면에 이미 표시됨)
-    for (const n of [sp.name, sp.raw?.aliases?.[0]]) if (n) text = stripNamePrefix(text, n);
+    if (!ensemble) for (const n of [sp.name, sp.raw?.aliases?.[0]]) if (n) text = stripNamePrefix(text, n);
     text = text.replace(/^\s+/, '');
+    // 최대 출력에 걸려 문장 중간에 끊겼으면 마지막으로 끝난 문장까지만 남김
+    if (result?.truncated && mode !== 'continue') text = trimToSentence(text);
 
     // 게임 신호 처리 (호감도, 코인, 전투) — 추가 AI 호출 없음
-    const effects = parseTags(text, { speaker: sp, characters: S.characters });
+    // 여러 인물 응답: 호감도 신호의 기본 대상은 처음 말한 인물
+    const firstSp = ensemble ? (speakersOf(stripTags(text), S.characters).find((c) => !c.narrator) || sp) : sp;
+    const effects = parseTags(text, { speaker: firstSp, characters: S.characters });
     text = stripTags(text);
     const met = detectMeetings(text);
     const meta = result ? { model: result.model || gen.model, fellBack: result.fellBack || undefined, input: result.usage?.input, output: result.usage?.output, cached: result.usage?.cached, estimated: result.estimated, cost: result.cost, effects } : (effects.length ? { effects } : null);
@@ -481,7 +499,7 @@ export async function render(el, [chatId]) {
       cm.effects = [...(cm.effects || []), ...effects];
     }
     if (mode === 'continue') {
-      if (text) m.swipes[m.swipeIndex].content = baseText + (/^[\s.,!?…]/.test(text) ? '' : ' ') + text;
+      if (text) m.swipes[m.swipeIndex].content = baseText + (/^[\s.,!?…]/.test(text) ? '' : (ensemble ? '\n' : ' ')) + text;
     } else {
       m.swipes[m.swipeIndex].content = text;
       if (meta) m.swipes[m.swipeIndex].meta = meta;
@@ -507,7 +525,7 @@ export async function render(el, [chatId]) {
     }
     if (error) {
       errorBox(error instanceof LLMError ? error : { message: error.message || String(error) },
-        () => (target ? generateInto({ speaker: sp, mode, target, modelOnce }) : generateInto({ speaker: sp, mode, modelOnce })));
+        () => (target ? generateInto({ speaker: sp, mode, target, modelOnce, ensemble }) : generateInto({ speaker: sp, mode, modelOnce, ensemble })));
       return false;
     }
     if (result?.aborted) { toast('응답을 중단했습니다.', 'info', 1500); return false; }
@@ -528,7 +546,7 @@ export async function render(el, [chatId]) {
 
   async function regenerate(m) {
     const sp = charById(m.characterId) || S.characters[0];
-    await generateInto({ speaker: sp, mode: 'normal', target: m });
+    await generateInto({ speaker: sp, mode: 'normal', target: m, ensemble: !!m.ensemble });
   }
   /** 마지막 답변을 고른 모델로 한 번 다시 생성 (채팅방 기본 모델은 그대로) */
   async function regenerateWith(m) {
@@ -539,7 +557,7 @@ export async function render(el, [chatId]) {
       note: '이 답변만 고른 모델로 새 버전을 만듭니다. ◀ ▶로 이전 버전과 비교할 수 있어요. 채팅방 모델은 바뀌지 않습니다.',
     });
     if (!pick || pick === 'inherit' || S.generating) return;
-    await generateInto({ speaker: sp, mode: 'normal', target: m, modelOnce: pick });
+    await generateInto({ speaker: sp, mode: 'normal', target: m, modelOnce: pick, ensemble: !!m.ensemble });
   }
 
   /** 채팅 중 모델 바꾸기 → 이 채팅방의 모델로 저장 (지금까지의 대화·기억은 그대로) */
@@ -574,7 +592,7 @@ export async function render(el, [chatId]) {
 
   async function continueMessage(m) {
     const sp = charById(m.characterId) || S.characters[0];
-    await generateInto({ speaker: sp, mode: 'continue', target: m });
+    await generateInto({ speaker: sp, mode: 'continue', target: m, ensemble: !!m.ensemble });
   }
 
   /** 사용자 응답 대신 생성 → 입력창에 채워 넣음 (보내기 전 수정 가능) */
@@ -705,7 +723,7 @@ export async function render(el, [chatId]) {
       buildPreview: () => {
         const sp = pickSpeakers('', 1)[0] || S.characters[0];
         const gen = resolveModel({ chat: S.chat, character: sp });
-        return { prompt: buildPrompt({ chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'normal', gen, pendingUserText: input.value.trim() || undefined }), gen, speaker: sp };
+        return { prompt: buildPrompt({ chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'normal', gen, ensemble: isGroup(), pendingUserText: input.value.trim() || undefined }), gen, speaker: sp };
       },
     });
   }
@@ -723,4 +741,15 @@ export async function render(el, [chatId]) {
   });
 
   return () => { S.disposed = true; S.abort?.abort(); off(); document.querySelector('.drawer-back')?.remove(); };
+}
+
+/** 끊긴 응답을 마지막으로 끝난 문장까지 자르기 (너무 많이 잘리면 그대로 둠) */
+function trimToSentence(text) {
+  const re = /[.!?…。~♪」』)\]](\*)?(?=\s|$)|[다요죠네까지군][.!?…]*(\*)?(?=\n)/g;
+  let last = -1, mm;
+  while ((mm = re.exec(text))) last = mm.index + mm[0].length;
+  if (last < text.length * 0.35) return text;
+  let out = text.slice(0, last).trimEnd();
+  if ((out.match(/\*/g) || []).length % 2) out += '*'; // 닫히지 않은 지문 닫기
+  return out;
 }
