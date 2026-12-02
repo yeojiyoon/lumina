@@ -79,17 +79,27 @@ export async function getAllByIndex(store, index, value) {
   return reqToPromise((await tx(store)).index(index).getAll(value));
 }
 
+// 저장·삭제가 일어날 때 알려 주는 연결 고리 (계정 자동 동기화가 "바뀐 내용 있음"을 알기 위해 사용)
+let writeHook = null;
+export function onWrite(fn) { writeHook = fn; }
+const wrote = (store, key) => { try { writeHook?.(store, key); } catch { /* 무시 */ } };
+
 export async function put(store, value) {
   await reqToPromise((await tx(store, 'readwrite')).put(value));
+  wrote(store, value?.key ?? value?.id);
   return value;
 }
 
 export async function del(store, key) {
-  return reqToPromise((await tx(store, 'readwrite')).delete(key));
+  const r = await reqToPromise((await tx(store, 'readwrite')).delete(key));
+  wrote(store, key);
+  return r;
 }
 
 export async function clear(store) {
-  return reqToPromise((await tx(store, 'readwrite')).clear());
+  const r = await reqToPromise((await tx(store, 'readwrite')).clear());
+  wrote(store, null);
+  return r;
 }
 
 /** 여러 개를 한 번의 트랜잭션으로 저장 (빠르고, 중간 실패 시 전체 취소) */
@@ -99,7 +109,7 @@ export async function putMany(store, values) {
     const t = db.transaction(store, 'readwrite');
     const s = t.objectStore(store);
     for (const v of values) s.put(v);
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => { wrote(store, null); resolve(); };
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error('저장이 취소되었습니다.'));
   });
@@ -111,7 +121,7 @@ export async function deleteMany(store, keys) {
     const t = db.transaction(store, 'readwrite');
     const s = t.objectStore(store);
     for (const k of keys) s.delete(k);
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => { wrote(store, null); resolve(); };
     t.onerror = () => reject(t.error);
   });
 }

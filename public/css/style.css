@@ -827,3 +827,11 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .msg.ensemble .fx-row { padding-left: 44px; }
 .msg.ensemble .msg-content.editing { width: 100%; }
 [data-bubble="flat"] .msg.ensemble .seg-bubble { background: transparent; border: 0; padding: 2px 4px; }
+
+/* ---------- 계정: 어느 기록을 남길지 고르기 ---------- */
+.choice-list { display: grid; gap: 8px; margin: 10px 0; }
+.choice { display: grid; gap: 4px; text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
+.choice:hover { border-color: var(--accent); }
+.choice b { display: flex; align-items: center; gap: 6px; color: var(--accent); }
+.choice span { font-size: .86em; color: var(--text-2); }
+.onboard-alt { text-align: center; margin-top: 6px; }

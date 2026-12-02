@@ -1,6 +1,8 @@
 // =============================================================
 // main.js — 앱 시작점: 데이터 불러오기, 테마 적용, 화면 전환(라우터), PWA 등록
 // =============================================================
+import * as account from './account.js';
+import { connectHandlers, loginDialog } from './views/account-ui.js';
 import * as store from './store.js';
 import { openDB } from './db.js';
 import { toast, icon, modal } from './ui.js';
@@ -131,6 +133,7 @@ async function boot() {
     await store.loadProviders();
     await loadGame();
     await loadMods();
+    await account.init();
   } catch (e) {
     document.getElementById('boot')?.remove();
     document.getElementById('main').innerHTML = `<div class="page"><div class="empty"><h3>데이터를 불러오지 못했습니다</h3><p>${e.message}</p><p class="muted">시크릿 모드이거나 브라우저 저장소가 꺼져 있으면 앱을 사용할 수 없습니다.</p></div></div>`;
@@ -146,6 +149,12 @@ async function boot() {
     }
   });
   await checkLock();
+  // 로그인한 기기: 다른 기기에서 이어서 한 기록이 있으면 먼저 불러옴 (인터넷이 느리면 8초 뒤 그냥 시작)
+  connectHandlers();
+  if (account.isLoggedIn()) {
+    const r = await Promise.race([account.check({ startup: true }).catch(() => 'none'), new Promise((res) => setTimeout(() => res('timeout'), 8000))]);
+    if (r === 'pulled') return; // 불러온 뒤 새로고침됨
+  }
   document.getElementById('boot')?.remove();
   window.addEventListener('hashchange', route);
   await route();
@@ -163,7 +172,7 @@ async function boot() {
 async function onboarding() {
   const { esc } = await import('./utils.js');
   let name = '';
-  await modal({
+  const choice = await modal({
     title: '황혼의 아스트라리움',
     dismissible: false,
     body: `<div class="onboard">
@@ -176,7 +185,7 @@ async function onboarding() {
       <label class="field"><span>한 줄 소개 (선택)</span><input id="ob-desc" maxlength="80" placeholder="예: 국경 마을에서 온 말수 적은 소년"></label>
       <p class="muted small">외형·백스토리·초상화 등 자세한 설정은 나중에 <b>모험가 › 프로필 편집</b>에서 언제든 바꿀 수 있습니다.</p>
     </div>`,
-    actions: [{ label: '여정을 시작한다', value: true, kind: 'primary', onClick: (m) => {
+    actions: [{ label: '다른 기기 기록 불러오기 (로그인)', value: 'login', kind: 'ghost' }, { label: '여정을 시작한다', value: true, kind: 'primary', onClick: (m) => {
       name = m.querySelector('#ob-name').value.trim();
       if (!name) { toast('이름을 입력하세요.', 'error'); return false; }
       onboarding.desc = m.querySelector('#ob-desc').value.trim();
@@ -184,6 +193,13 @@ async function onboarding() {
       onboarding.status = m.querySelector('#ob-status').value;
     } }],
   });
+  if (choice === 'login') {
+    // 폰에서 쓰던 계정으로 로그인 → 저장된 기록이 있으면 불러온 뒤 새로고침, 없으면 다시 시작 화면
+    const r = await loginDialog({ freshDevice: true }).catch((e) => { toast(e.message, 'error', 6000); return false; });
+    if (r === 'pulled') return; // 곧 새로고침됨
+    if (!game().started) return onboarding();
+    return;
+  }
   const persona = store.newPersona({ name, gender: onboarding.gender || '', status: onboarding.status || '', background: onboarding.desc || '', other: '마법학원 아스트라리움의 신입생. 불씨(마법 친화력)가 없는 "등불 없는 자".' });
   await store.save('personas', persona);
   await store.saveSettings({ defaultPersonaId: persona.id });

@@ -13,6 +13,7 @@ import { ACCENTS } from '../theme.js';
 import { priceKey } from '../tokens.js';
 import { downloadBackup, restoreBackup, importChatFile } from '../importexport.js';
 import { pushToCloud, pullFromCloud, cloudInfo } from '../sync.js';
+import { accountCardHTML, bindAccountCard } from './account-ui.js';
 import { setPin, disableLock } from '../lock.js';
 import * as db from '../db.js';
 import { navigate } from '../main.js';
@@ -21,7 +22,7 @@ export const APP_VERSION = '1.0.0';
 
 const TABS = [
   ['api', 'API 연결', 'key'], ['gen', '생성 옵션', 'sparkle'], ['memory', '메모리·로어북', 'brain'],
-  ['look', '화면', 'palette'], ['usage', '사용량·비용', 'chart'], ['data', '데이터 관리', 'database'],
+  ['look', '화면', 'palette'], ['usage', '사용량·비용', 'chart'], ['data', '데이터 · 로그인', 'database'],
   ['privacy', '개인정보·보안', 'shield'], ['about', '앱 정보·설치', 'info'],
 ];
 
@@ -456,6 +457,7 @@ async function dataTab(body) {
     for (const s of ['characters', 'worlds', 'personas', 'chats', 'messages', 'memories', 'images']) counts[s] = await db.count(s);
     const sync = store.settings().sync || {};
     body.innerHTML = `
+      ${accountCardHTML()}
       <section class="card">
         <h3>저장 공간</h3>
         <div class="stat-row">
@@ -485,7 +487,8 @@ async function dataTab(body) {
         <p class="muted small">"합치기"는 현재 데이터를 유지하면서 백업 내용을 추가합니다(같은 항목은 백업 내용으로 덮어씀). "전체 교체"는 현재 데이터를 모두 지우고 백업으로 되돌립니다. 캐릭터·세계관 개별 파일은 각 목록 화면의 "가져오기"를 이용하세요.</p>
       </section>
       <section class="card">
-        <h3>${icon('cloud', 18)} 클라우드 동기화 (선택)</h3>
+        <h3>${icon('cloud', 18)} (고급) 접근 토큰 방식 수동 동기화</h3>
+        <p class="muted small">보통은 위의 <b>로그인</b>만 쓰면 됩니다. 이 기능은 APP_ACCESS_TOKEN을 설정한 경우의 예전 방식입니다.</p>
         <p class="muted small">Netlify에 배포하고 프록시 접근 토큰을 설정했다면, 내 Netlify 저장소(Netlify Blobs)를 통해 PC와 스마트폰 간에 데이터를 옮길 수 있습니다. "올리기"는 이 기기의 데이터를 클라우드에 저장하고, "내려받기"는 클라우드 데이터로 <b>이 기기의 데이터를 교체</b>합니다.</p>
         <div id="cloud-info" class="muted small">마지막 올리기: ${sync.lastPush ? formatDateTime(sync.lastPush) : '없음'} · 마지막 내려받기: ${sync.lastPull ? formatDateTime(sync.lastPull) : '없음'}</div>
         <label class="check"><input type="checkbox" id="sy-keys"> 브라우저에 저장된 API 키도 함께 올리기</label>
@@ -501,6 +504,7 @@ async function dataTab(body) {
         <button class="btn danger" id="reset">${icon('trash', 16)} 모든 데이터 삭제</button>
       </section>`;
 
+    bindAccountCard(body, draw);
     body.querySelector('#cleanup').onclick = async () => { const n = await store.cleanupOrphanImages(); toast(`이미지 ${n}개를 정리했습니다.`, 'success'); draw(); };
     body.querySelector('#persist')?.addEventListener('click', async () => {
       const ok = await navigator.storage.persist();

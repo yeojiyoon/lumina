@@ -62,6 +62,40 @@ await sync(new Request('http://x/api/sync?commit=1', { method: 'POST', headers: 
 ok('동기화: 이전 스냅샷 정리', ![...globalThis.__mem.keys()].some((k) => k.includes('abc12345')));
 ok('동기화: 잘못된 ID 거부', (await sync(new Request('http://x/api/sync?snap=../x&part=0', { headers: H }))).status === 400);
 
+// ----- 계정 함수 (/api/account) -----
+const accSrc = readFileSync(new URL('../netlify/functions/account.mjs', import.meta.url), 'utf8')
+  .replace("import { getStore } from '@netlify/blobs';", `
+const mem = new Map();
+const getStore = () => ({
+  get: async (k, o) => { if (!mem.has(k)) return null; const v = mem.get(k); return o?.type === 'json' ? JSON.parse(v) : v; },
+  set: async (k, v) => { mem.set(k, v); }, setJSON: async (k, v) => { mem.set(k, JSON.stringify(v)); },
+  getMetadata: async (k) => mem.has(k) ? {} : null, delete: async (k) => { mem.delete(k); },
+  list: async ({ prefix }) => ({ blobs: [...mem.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })) }),
+});
+globalThis.__accMem = mem;`);
+writeFileSync(new URL('./output/fn/account-test.mjs', import.meta.url), accSrc);
+process.env.MAX_ACCOUNTS = '2';
+const { default: acc, config: accConfig } = await import('./output/fn/account-test.mjs');
+const AH = (u, a) => ({ 'x-user': encodeURIComponent(u), 'x-auth': a.repeat(64).slice(0, 64) });
+const L = (u, a) => acc(new Request('http://x/api/account?login=1', { method: 'POST', headers: AH(u, a) }));
+ok('계정: 인증값 형식 검사', (await acc(new Request('http://x/api/account', { headers: { 'x-user': 'abc', 'x-auth': 'zz' } }))).status === 400);
+ok('계정: 처음 로그인 → 계정 생성', (await (await L('여지', 'a')).json()).created === true);
+ok('계정: 같은 아이디 다시 로그인', (await L('여지', 'a')).status === 200);
+ok('계정: 틀린 비밀번호 401', (await L('여지', 'b')).status === 401);
+ok('계정: 비밀번호 해시만 저장', ![...globalThis.__accMem.values()].some((v) => String(v).includes('a'.repeat(64))));
+await L('second', 'c');
+ok('계정: 계정 수 제한', (await L('third', 'd')).status === 403);
+const put = (snap, a = 'a') => acc(new Request(`http://x/api/account?snap=${snap}&part=0`, { method: 'PUT', headers: AH('여지', a), body: new Uint8Array([1, 2, 3]) }));
+const commit = (body) => acc(new Request('http://x/api/account?commit=1', { method: 'POST', headers: AH('여지', 'a'), body: JSON.stringify(body) }));
+ok('계정: 틀린 인증으로 업로드 거부', (await put('snapaaaa1', 'b')).status === 401);
+await put('snapaaaa1');
+ok('계정: 첫 저장', (await commit({ snapId: 'snapaaaa1', parts: 1, size: 3, baseSnap: null })).status === 200);
+await put('snapbbbb2');
+ok('계정: 다른 기기가 먼저 저장했으면 409', (await commit({ snapId: 'snapbbbb2', parts: 1, size: 3, baseSnap: null })).status === 409);
+ok('계정: 덮어쓰기 선택 시 저장', (await commit({ snapId: 'snapbbbb2', parts: 1, size: 3 })).status === 200);
+ok('계정: 다른 사람 데이터와 분리', (await (await acc(new Request('http://x/api/account', { headers: AH('second', 'c') }))).json()).exists === false);
+ok('계정: rateLimit 설정', accConfig.rateLimit.windowLimit > 0 && accConfig.path === '/api/account');
+
 const passed = results.filter((r) => r[1]).length;
 console.log(`\n결과: ${passed}/${results.length} 통과`);
 writeFileSync(new URL('./output/functions-results.json', import.meta.url), JSON.stringify(results));
