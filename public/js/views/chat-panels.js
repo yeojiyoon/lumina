@@ -156,9 +156,11 @@ async function settingsPanel(body, { S, onChanged, close }) {
         ${personas.map((p) => `<option value="${p.id}" ${p.id === ch.personaId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
     </section>
     <section>
-      <h4>참여 캐릭터</h4>
+      <h4>등장 인물</h4>
+      <label class="check"><input type="checkbox" id="cs-auto" ${ch.autoCast !== false ? 'checked' : ''}> <b>대화 흐름에 맞는 인물이 알아서 등장</b></label>
+      <p class="muted small">켜 두면 이름이 나오거나 장면상 자연스러울 때 다른 인물이 직접 나와 말합니다 (자기 말풍선으로). 한동안 말이 없으면 장면에서 자연스럽게 빠져요. 아래 체크한 인물은 항상 함께 있는 인물입니다.</p>
       <div class="checks">${chars.map((c) => `<label class="check av-check"><input type="checkbox" class="cs-char" value="${c.id}" ${ch.characterIds.includes(c.id) ? 'checked' : ''}> ${avatarHTML(c.avatar, c.name, 24)} ${esc(c.name)}</label>`).join('')}</div>
-      <div id="cs-group" class="${ch.characterIds.length > 1 ? '' : 'hidden'}">
+      <div id="cs-group">
         <label class="field"><span>한 번에 말할 수 있는 최대 인물 수</span><select id="cs-max">
           ${[1, 2, 3].map((n) => `<option value="${n}" ${(g.maxSpeakers || 3) === n ? 'selected' : ''}>최대 ${n}명</option>`).join('')}
         </select><small>누가 말할지는 AI가 대화 흐름을 보고 정합니다. 한 명만 답할 때도 있어요. 여러 명이 말해도 AI 호출은 한 번이라 비용은 같습니다.</small></label>
@@ -192,7 +194,7 @@ async function settingsPanel(body, { S, onChanged, close }) {
   let bg = ch.bg;
   await imagePicker(body.querySelector('#cs-bg'), { imageId: ch.bg, shape: 'wide', maxSize: 1600, onChange: (id) => { bg = id; } });
   body.querySelectorAll('.cs-char').forEach((x) => x.onchange = () => {
-    body.querySelector('#cs-group').classList.toggle('hidden', body.querySelectorAll('.cs-char:checked').length < 2);
+    /* 최대 인원 설정은 자동 등장 때문에 항상 보임 */
   });
 
   body.querySelector('#cs-save').onclick = async () => {
@@ -204,6 +206,7 @@ async function settingsPanel(body, { S, onChanged, close }) {
       title: body.querySelector('#cs-title').value.trim(),
       personaId: body.querySelector('#cs-persona').value,
       group: { ...(ch.group || {}), maxSpeakers: +body.querySelector('#cs-max').value || 3 },
+      autoCast: body.querySelector('#cs-auto').checked,
       modelOverride: mp.get(),
       authorNote: body.querySelector('#cs-note').value,
       worldIds: [...body.querySelectorAll('.cs-world:checked')].map((x) => x.value),

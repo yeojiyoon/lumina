@@ -127,7 +127,7 @@ export function buildPrompt(ctx) {
   const { chat, characters, persona, worlds = [], memories = [], mode = 'normal' } = ctx;
   const isGroup = characters.length > 1;
   // ensemble: 그룹 채팅에서 AI 호출 한 번으로 여러 인물이 함께 응답 (누가 말할지는 AI가 정함)
-  const ensemble = !!ctx.ensemble && isGroup && mode !== 'impersonate';
+  const ensemble = !!ctx.ensemble && mode !== 'impersonate';
   const speaker = ensemble ? null : ctx.speaker;
   const vars = { char: ensemble ? characters.map((c) => c.name).join(', ') : (speaker?.name || ''), user: persona?.name || '사용자' };
   const allMsgs = ctx.messages.filter((m) => !m.hidden);
@@ -152,7 +152,7 @@ export function buildPrompt(ctx) {
     add('기본 지침', fillVars(s.prompt.main || '', vars));
   }
   if (ensemble) {
-    add('여러 인물 장면 (응답 형식)', fillVars(ensembleRules(characters, chat?.group?.maxSpeakers || 3), vars), { dyn: true });
+    add('여러 인물 장면 (응답 형식)', fillVars(ensembleRules(characters, chat?.group?.maxSpeakers || 3, { openCast: !!ctx.openCast }), vars), { dyn: true });
   } else if (isGroup && mode !== 'impersonate') {
     add('그룹 채팅', fillVars(`이 대화는 여러 캐릭터가 함께하는 그룹 채팅입니다. 참여자: ${characters.map((c) => c.name).join(', ')}, 그리고 {{user}}.
 이번 응답에서 당신은 오직 {{char}}만 연기합니다. 다른 캐릭터의 대사나 행동은 쓰지 마세요. 응답 앞에 이름을 붙이지 마세요.
@@ -230,7 +230,7 @@ export function buildPrompt(ctx) {
   const maxMsgs = s.gen.maxHistoryMessages || 60;
   const charName = (id) => characters.find((c) => c.id === id)?.name || '캐릭터';
 
-  const charOf = (id) => characters.find((c) => c.id === id);
+  const charOf = (id) => characters.find((c) => c.id === id) || (ctx.pool || []).find((c) => c.id === id);
   const toApi = (m) => {
     const text = fillVars(msgText(m), vars);
     if (m.role === 'user') return { role: 'user', content: text };

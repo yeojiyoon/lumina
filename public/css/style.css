@@ -838,3 +838,6 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .track-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .side-head .sound-btn { margin-left: auto; color: var(--accent); opacity: .85; }
 .side-head .brand { min-width: 0; }
+/* 장면에 잠시 등장한 인물 (헤더) */
+.av-stack .scene-av { opacity: .8; margin-left: -6px; align-self: flex-end; }
+.av-stack .scene-av .avatar { box-shadow: 0 0 0 2px var(--bg, #0b0907); }

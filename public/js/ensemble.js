@@ -75,18 +75,19 @@ export function speakersOf(text, characters) {
 }
 
 /** AI에게 줄 형식 규칙 */
-export function ensembleRules(characters, maxSpeakers = 3) {
+export function ensembleRules(characters, maxSpeakers = 3, { openCast = false } = {}) {
   const narrator = characters.find((c) => c.narrator);
   const people = characters.filter((c) => !c.narrator);
   const ex1 = people[0] ? tagName(people[0]) : '인물A';
   const ex2 = people[1] ? tagName(people[1]) : (narrator ? '서술자' : '인물B');
   const n = Math.max(1, Math.min(3, maxSpeakers));
-  return `이 대화에는 여러 인물이 함께 있다. 참여자: ${characters.map((c) => `${c.name}(@${tagName(c)})`).join(', ')}, 그리고 {{user}}.
-- 이번 응답에서는 지금 흐름상 말하거나 행동하는 게 자연스러운 인물만 골라 연기한다. 최대 ${n}명까지. 한 명만 답하는 게 자연스러우면 한 명만 쓴다. 모두가 매번 말할 필요는 없다.
+  return `${characters.length > 1 ? '이 장면에는 여러 인물이 있다.' : '지금은 주로 아래 인물과의 장면이다.'} 참여자: ${characters.map((c) => `${c.name}(@${tagName(c)})`).join(', ')}, 그리고 {{user}}.${openCast ? `
+- 흐름상 자연스러우면 참여자 목록에 없는 인물도 장면에 등장할 수 있다. 이름 있는 인물이 직접 말할 때는 그 인물의 "@이름" 부분으로 쓰고, 스쳐 가는 사람의 짧은 말은 서술 속 [이름] 대사로 쓴다. 맥락 없이 억지로 새 인물을 끌어들이지는 않는다.` : ''}
+- 이번 응답에서는 지금 흐름상 말하거나 행동하는 게 자연스러운 인물만 골라 연기한다. 최대 ${n}명까지. 한 명만 답하는 게 자연스러우면 한 명만 쓴다. 모두가 매번 말할 필요는 없다. 한 명만 말해도 "@이름" 줄은 쓴다.
 - {{user}}가 특정 인물에게 말을 걸었다면 그 인물이 먼저 답한다.
 - 각 인물의 부분은 반드시 새 줄에 "@이름" 한 줄만 쓰고, 다음 줄부터 그 인물의 *지문*과 대사를 쓴다. 짧게 주고받는 장면이면 같은 인물이 다시 나와도 된다.
 - 인물마다 성격·말투·서로의 관계를 지키고, 한 인물 부분에 다른 인물의 대사를 섞지 않는다.${narrator ? `
-- @서술자 부분에는 장면 묘사와 참여자가 아닌 주변 인물만 쓴다. 주변 인물의 대사는 [이름] 대사 형식으로 쓴다. 참여자의 대사는 서술자 부분에 쓰지 않는다. 서술이 필요 없으면 @서술자는 생략한다.` : ''}
+- @서술자 부분에는 장면 묘사와 단역(이름 없는 사람·잠깐 스치는 사람)만 쓴다. 단역의 대사는 [이름] 대사 형식으로 쓴다. ${openCast ? '이름 있는 주요 인물은 서술자 부분에서 대신 말하게 하지 말고, 그 인물의 "@이름" 부분으로 직접 말하게 한다 (서술자 지침의 [이름] 형식은 단역에만 적용).' : '참여자의 대사는 서술자 부분에 쓰지 않는다.'} 서술이 필요 없으면 @서술자는 생략한다.` : ''}
 - 전체 길이는 평소 한 사람 응답과 비슷하게 짧게 유지한다. {{user}}의 대사·행동은 쓰지 않는다.
 예:
 @${ex1}

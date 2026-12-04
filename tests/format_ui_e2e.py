@@ -78,8 +78,8 @@ with sync_playwright() as p:
     pg.reload(); pg.wait_for_selector('#input')
     send(pg, '#messy5 도착')
     L = last(pg)
-    ok('서술자: 이름 머리말 제거', not L.locator('.msg-content').inner_text().startswith('운명의 서술자'))
-    ok('서술자: [카야] 대사 이름표', '카야' in L.locator('.say-name').last.inner_text())
+    segn = L.locator('.ens-seg .msg-name b').all_inner_texts()
+    ok('서술자: 이름 머리말 제거 + [카야]는 카야 본인 말풍선으로 (자동 등장)', segn == ['운명의 서술자', '카야 렌'] and '운명의 서술자:' not in L.inner_text(), segn)
     pg.screenshot(path='tests/output/fmt-narrator.png')
 
     # ---------- 소리 ----------

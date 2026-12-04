@@ -78,7 +78,7 @@ with sync_playwright() as p:
     # 1:1 채팅은 그대로
     pg.goto(APP + '#/person/kaya'); pg.wait_for_selector('#talk'); pg.click('#talk'); pg.wait_for_selector('#input')
     pg.fill('#input', '안녕'); pg.click('#send'); idle(pg)
-    ok('1:1 채팅은 기존 형식', '여러 인물 장면' not in sysof(chat_reqs()[-1]) and pg.locator('.msg.ensemble').count() == 0)
+    ok('1:1 채팅: 혼자 답하면 말풍선 하나 (자동 등장 대기)', pg.locator('.msg.assistant').last.locator('.ens-seg').count() == 1)
 
     ok('페이지 오류 없음', not errs, errs[:3])
     pg.goto(APP + '#/chat/' + cid); pg.wait_for_selector('.msg.ensemble'); pg.wait_for_timeout(400)

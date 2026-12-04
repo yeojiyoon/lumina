@@ -55,8 +55,10 @@ function replyFor(body, sys) {
     if (nar && /둘러/.test(lastText)) out += `@서술자\n*바람이 분다.*\n[경비병] 지나가시오.\n`;
     const first = names.find((n) => lastText.includes(n)) || names[0] || '인물';
     const second = names.find((n) => n !== first);
-    out += `@${first}\n*씩 웃는다* (테스트 응답 ${counter}) 나야!\n`;
+    const said = String(lastText).split('\n\n(응답 형식 확인')[0].slice(0, 40);
+    out += `@${first}\n*씩 웃는다* (테스트 응답 ${counter}) 나야! ${said}\n`;
     if (two && second) out += `@${second}\n*팔짱을 낀다* …시끄럽군.\n`;
+    if (/#cameo/.test(lastText)) out += `@노엘\n*책을 끼고 지나가다 멈춘다* …여기서 뭐 해?\n`;
     return out.trim() + tags;
   }
   return `*고개를 살짝 기울이며* (테스트 응답 ${counter}) ${String(lastText).replace(/[\[\]]/g, '').slice(0, 24)}… 그렇구나. *잠시 생각에 잠긴다*${tags}`;

@@ -15,13 +15,13 @@ import { maybeAutoSummarize } from '../memory.js';
 import { navigate } from '../main.js';
 import { titleOf } from './sidebar.js';
 import { openDrawer } from './chat-panels.js';
-import { getCharacters, getWorld, isBuiltin, rawId, affInfo } from '../game/chars.js';
+import { getCharacters, getWorld, isBuiltin, rawId, affInfo, allMains } from '../game/chars.js';
 import { stripTags, parseTags, syncMessageEffects, revertMessageEffects, detectMeetings } from '../game/tags.js';
-import { game, saveGame, markMet, inventoryList, giveGift } from '../game/state.js';
+import { game, saveGame, markMet, inventoryList, giveGift, charAvailable } from '../game/state.js';
 import { findMonster } from '../game/combat.js';
 import { item as getItem } from '../game/content.js';
 import { pickModelSheet } from './model-sheet.js';
-import { splitEnsemble, speakersOf } from '../ensemble.js';
+import { splitEnsemble, speakersOf, nameKeys } from '../ensemble.js';
 import { sfx, setScene, audioSettings } from '../audio.js';
 import { normalizeReply } from '../format.js';
 import { formatKRW, budgetStatus } from '../budget.js';
@@ -51,13 +51,50 @@ export async function render(el, [chatId]) {
     const worldIds = new Set([...(S.chat.worldIds || []), ...S.characters.flatMap((c) => c.worldIds || [])]);
     S.worlds = (await Promise.all([...worldIds].map((id) => getWorld(id)))).filter(Boolean);
     S.memories = await store.getMemories(S.chat.id);
-    await store.preloadImages([...S.characters.map((c) => c.avatar), S.persona?.avatar, S.chat.bg, ...S.characters.map((c) => c.bg)]);
+    // 등장할 수 있는 인물 전체: 이 채팅방 인물 + (지금 장까지 열린) 내장 주요 인물 + 내가 만든 캐릭터
+    const seen = new Set();
+    S.pool = [...S.characters, ...allMains().filter((c) => charAvailable(c.raw)), ...(await store.listCharacters())]
+      .filter((c) => !seen.has(c.id) && seen.add(c.id));
+    await store.preloadImages([...S.pool.map((c) => c.avatar), S.persona?.avatar, S.chat.bg, ...S.characters.map((c) => c.bg)]);
   }
   await loadContext();
   S.messages = await store.getMessages(chatId);
 
   const isGroup = () => S.characters.length > 1;
-  const charById = (id) => S.characters.find((c) => c.id === id);
+  const charById = (id) => S.characters.find((c) => c.id === id) || S.pool.find((c) => c.id === id);
+  // 자동 등장: 대화 흐름에 맞는 인물이 알아서 나와 말함 (채팅방 설정에서 끌 수 있음)
+  const autoCast = () => S.chat.autoCast !== false;
+  const useEnsemble = () => autoCast() || isGroup();
+  const SCENE_KEEP = 6; // 마지막으로 말한 뒤 이 턴 수 동안은 "장면에 있는 인물"로 유지
+
+  /** 이번 응답에서 연기할 인물: 채팅방 인물 + 최근 언급된 인물 + 방금까지 장면에 있던 인물 (추가 최대 4명) */
+  function castActors(history, pending = '') {
+    if (!autoCast()) return S.characters;
+    const baseIds = new Set(S.characters.map((c) => c.id));
+    const recent = [...history.slice(-4).map((m) => stripTags(store.msgText(m))), pending].join('\n');
+    const scene = S.chat.scene || {}, turn = S.chat.sceneTurn || 0;
+    const cands = S.pool.filter((c) => !baseIds.has(c.id) && !c.narrator);
+    const mentioned = cands.filter((c) => nameKeys(c).some((k) => k.length >= 2 && recent.includes(k)));
+    const inScene = cands.filter((c) => scene[c.id] !== undefined && turn - scene[c.id] < SCENE_KEEP).sort((a, b) => scene[b.id] - scene[a.id]);
+    const extras = [...new Set([...mentioned, ...inScene])].slice(0, 4);
+    return [...S.characters, ...extras];
+  }
+  /** 응답에서 말한 인물을 "장면에 있는 인물"로 기록 */
+  async function updateScene(text) {
+    if (!autoCast()) return;
+    const baseIds = new Set(S.characters.map((c) => c.id));
+    const turn = (S.chat.sceneTurn || 0) + 1;
+    const scene = { ...(S.chat.scene || {}) };
+    for (const c of speakersOf(stripTags(text), S.pool)) if (!baseIds.has(c.id) && !c.narrator) scene[c.id] = turn;
+    for (const [id, t] of Object.entries(scene)) if (turn - t >= SCENE_KEEP + 2) delete scene[id];
+    S.chat.scene = scene; S.chat.sceneTurn = turn;
+    await store.save('chats', S.chat);
+  }
+  const sceneExtras = () => {
+    const scene = S.chat.scene || {}, turn = S.chat.sceneTurn || 0;
+    const baseIds = new Set(S.characters.map((c) => c.id));
+    return Object.entries(scene).filter(([id, t]) => !baseIds.has(id) && turn - t < SCENE_KEEP).sort((a, b) => b[1] - a[1]).map(([id]) => charById(id)).filter(Boolean);
+  };
   const userName = () => S.persona?.name || '나';
 
   // ---------- 레이아웃 ----------
@@ -100,7 +137,7 @@ export async function render(el, [chatId]) {
     const m = resolveModel({ chat: S.chat, character: cs[0] });
     const prov = store.getProvider(m.providerId);
     el.querySelector('.ch-who').innerHTML = `
-      <span class="av-stack">${cs.slice(0, 3).map((c) => avatarHTML(c.avatar, c.name, cs.length > 1 ? 30 : 38)).join('') || avatarHTML('', '?', 38)}</span>
+      <span class="av-stack">${cs.slice(0, 3).map((c) => avatarHTML(c.avatar, c.name, cs.length > 1 ? 30 : 38)).join('') || avatarHTML('', '?', 38)}${sceneExtras().slice(0, 3).map((c) => `<span class="scene-av" title="지금 장면에 있는 인물: ${esc(c.name)}">${avatarHTML(c.avatar, c.name, 24)}</span>`).join('')}</span>
       <span class="ch-title"><b>${esc(titleOf({ ch: S.chat, members: cs }))}</b>
       <small>${cs.length === 1 && cs[0].tier === 'main' ? `<span class="aff-mini" title="호감도">${icon('heart', 12)} ${affInfo(cs[0].id).value} · ${affInfo(cs[0].id).level.label}</span> · ` : ''}<button class="model-chip" id="model-chip" title="모델 바꾸기 (대화는 그대로 이어집니다)">${m.model ? esc(m.model) : '<span class="warn">모델 미설정</span>'} ${icon('down', 11)}</button>${S.persona ? ' · ' + esc(S.persona.name) : ''}</small></span>`;
     el.querySelector('#model-chip').onclick = (e) => { e.stopPropagation(); quickModel(); };
@@ -130,7 +167,7 @@ export async function render(el, [chatId]) {
   /** 화면 표시용 형식 보정 (AI 응답만, 원문은 그대로 둠) */
   function tidy(text, m) {
     if (m.role !== 'assistant') return text;
-    try { return normalizeReply(text, { speaker: charById(m.characterId), characters: S.characters, ensemble: !!m.ensemble }); } catch { return text; }
+    try { return normalizeReply(text, { speaker: charById(m.characterId), characters: m.ensemble ? S.pool : S.characters, ensemble: !!m.ensemble }); } catch { return text; }
   }
 
   /** 서술자(이야기 모드)의 응답인지 — 서술자 메시지는 책 페이지처럼, 인물 대사는 이름표로 구분해 표시 */
@@ -141,7 +178,7 @@ export async function render(el, [chatId]) {
    * (서술자 부분은 책 페이지 형식, 참여자가 아닌 인물은 이름 첫 글자 아바타)
    */
   function renderEnsemble(text, ts, streaming = false) {
-    const segs = splitEnsemble(text, S.characters);
+    const segs = splitEnsemble(text, S.pool);
     if (!segs.length) return streaming ? '' : '';
     return segs.map((g, i) => {
       const c = g.c;
@@ -403,7 +440,7 @@ export async function render(el, [chatId]) {
   async function runTurn({ speakers, mode = 'normal' } = {}) {
     if (!S.characters.length) { toast('이 채팅방에 캐릭터가 없습니다. 채팅방 설정에서 캐릭터를 추가하세요.', 'error'); return; }
     // 그룹 채팅: AI 호출 한 번으로, 장면에 맞는 인물(최대 설정 인원)이 알아서 말함
-    if (!speakers && isGroup()) return generateInto({ speaker: S.characters.find((c) => !c.narrator) || S.characters[0], mode, ensemble: true });
+    if (!speakers && useEnsemble()) return generateInto({ speaker: S.characters.find((c) => !c.narrator) || S.characters[0], mode, ensemble: true });
     speakers = speakers || pickSpeakers('', 1);
     for (const sp of speakers) {
       const ok = await generateInto({ speaker: sp, mode });
@@ -430,15 +467,17 @@ export async function render(el, [chatId]) {
    */
   async function generateInto({ speaker, mode = 'normal', target = null, modelOnce = null, ensemble = false }) {
     const sp = speaker || S.characters[0];
-    ensemble = ensemble && isGroup();
+    ensemble = ensemble && useEnsemble();
     // modelOnce: 이번 한 번만 다른 모델로 생성 (다른 모델로 다시 생성)
     const gen = modelOnce ? { ...resolveModel({ chat: S.chat, character: sp }), ...modelOnce } : resolveModel({ chat: S.chat, character: sp });
     // 재생성은 대상 메시지 이전까지만, 이어쓰기는 대상 포함
     const history = target ? S.messages.slice(0, S.messages.indexOf(target) + (mode === 'continue' ? 1 : 0)) : S.messages;
     S.memories = await store.getMemories(S.chat.id);
+    // 여러 인물 모드: 이번 장면에 나올 수 있는 인물들 (자동 등장)
+    const actors = ensemble ? castActors(history) : S.characters;
     const prompt = buildPrompt({
-      chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds,
-      messages: history, memories: S.memories, mode, gen, ensemble,
+      chat: S.chat, characters: actors, speaker: sp, persona: S.persona, worlds: S.worlds,
+      messages: history, memories: S.memories, mode, gen, ensemble, pool: S.pool, openCast: ensemble && autoCast(),
     });
 
     // 표시용 메시지 준비
@@ -469,7 +508,7 @@ export async function render(el, [chatId]) {
       let shown = ensemble ? stripTags(acc) : stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
       const c = node()?.querySelector('.msg-content');
       const full = baseText + (baseText && shown && !/^\s/.test(shown) ? (ensemble ? '\n' : ' ') : '') + shown;
-      const shownFull = normalizeReply(full, { speaker: sp, characters: S.characters, ensemble });
+      const shownFull = normalizeReply(full, { speaker: sp, characters: ensemble ? S.pool : S.characters, ensemble });
       if (c) c.innerHTML = (ensemble ? renderEnsemble(shownFull, m.createdAt, true) : (sp.narrator ? renderNarration : renderMarkdown)(shownFull)) + '<span class="caret"></span>';
       scrollBottom();
     };
@@ -499,12 +538,12 @@ export async function render(el, [chatId]) {
     // 최대 출력에 걸려 문장 중간에 끊겼으면 마지막으로 끝난 문장까지만 남김
     if (result?.truncated && mode !== 'continue') text = trimToSentence(text);
     // 형식 보정해서 저장 (다음 대화에서 AI가 올바른 형식을 보고 따라 하도록)
-    if (mode !== 'continue') text = normalizeReply(text, { speaker: sp, characters: S.characters, ensemble });
+    if (mode !== 'continue') text = normalizeReply(text, { speaker: sp, characters: ensemble ? S.pool : S.characters, ensemble });
 
     // 게임 신호 처리 (호감도, 코인, 전투) — 추가 AI 호출 없음
     // 여러 인물 응답: 호감도 신호의 기본 대상은 처음 말한 인물
-    const firstSp = ensemble ? (speakersOf(stripTags(text), S.characters).find((c) => !c.narrator) || sp) : sp;
-    const effects = parseTags(text, { speaker: firstSp, characters: S.characters });
+    const firstSp = ensemble ? (speakersOf(stripTags(text), S.pool).find((c) => !c.narrator) || sp) : sp;
+    const effects = parseTags(text, { speaker: firstSp, characters: ensemble ? actors : S.characters });
     text = stripTags(text);
     const met = detectMeetings(text);
     const meta = result ? { model: result.model || gen.model, fellBack: result.fellBack || undefined, input: result.usage?.input, output: result.usage?.output, cached: result.usage?.cached, estimated: result.estimated, cost: result.cost, effects } : (effects.length ? { effects } : null);
@@ -527,6 +566,7 @@ export async function render(el, [chatId]) {
       else if (mode !== 'continue') { m.swipes.pop(); m.swipeIndex = m.swipes.length - 1; replaceMsg(m); }
     } else {
       sfx('receive');
+      if (ensemble) await updateScene(text);
       // 게임 효과음: 호감도·코인·기술·새 인물
       const fxs = [];
       for (const e of effects) {
@@ -749,7 +789,8 @@ export async function render(el, [chatId]) {
       buildPreview: () => {
         const sp = pickSpeakers('', 1)[0] || S.characters[0];
         const gen = resolveModel({ chat: S.chat, character: sp });
-        return { prompt: buildPrompt({ chat: S.chat, characters: S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'normal', gen, ensemble: isGroup(), pendingUserText: input.value.trim() || undefined }), gen, speaker: sp };
+        const pending = input.value.trim() || undefined;
+        return { prompt: buildPrompt({ chat: S.chat, characters: useEnsemble() ? castActors(S.messages, pending || '') : S.characters, speaker: sp, persona: S.persona, worlds: S.worlds, messages: S.messages, memories: S.memories, mode: 'normal', gen, ensemble: useEnsemble(), pool: S.pool, openCast: autoCast(), pendingUserText: pending }), gen, speaker: sp };
       },
     });
   }
