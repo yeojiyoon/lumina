@@ -1,6 +1,7 @@
 // =============================================================
 // views/shop.js — 상점: 구매 / 판매 (코인)
 // =============================================================
+import { sfx } from '../audio.js';
 import { icon, toast, avatarHTML } from '../ui.js';
 import { esc } from '../utils.js';
 import { content, item } from '../game/content.js';
@@ -54,10 +55,10 @@ export async function render(el, [shopId]) {
       const it = item(b.dataset.id), price = +b.dataset.price;
       if (tab === 'buy') {
         if (game().coins < price) { toast('코인이 부족하다.', 'error'); return; }
-        addCoins(-price); addItem(it.id, 1);
+        addCoins(-price); addItem(it.id, 1); sfx('buy');
         toast(`${it.name}을(를) 샀다.`, 'success', 1500);
       } else {
-        addItem(it.id, -1); addCoins(price);
+        addItem(it.id, -1); addCoins(price); sfx('coin');
         toast(`${it.name}을(를) ${price}코인에 팔았다.`, 'success', 1500);
       }
       await saveGame(); draw();

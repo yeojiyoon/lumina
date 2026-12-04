@@ -275,6 +275,13 @@ export function buildPrompt(ctx) {
     history.push({ role: 'user', content: fillVars('[{{char}}의 차례입니다.]', vars) });
   }
 
+  // 마지막 사용자 메시지 끝에 짧은 형식 확인 문구를 붙임 (긴 지침보다 가장 최근 지시를 잘 따르는 모델—특히 Gemini—의 장황함·형식 이탈 방지)
+  const reminder = s.prompt.reminder !== false && mode !== 'impersonate' && mode !== 'continue' ? fillVars(replyReminder({ ensemble, maxSpeakers: chat?.group?.maxSpeakers || 3, length: s.prompt.length, narrator: !!speaker?.narrator }), vars) : '';
+  if (reminder && history.length && history[history.length - 1].role === 'user') {
+    const last = history[history.length - 1];
+    history[history.length - 1] = { ...last, content: `${last.content}\n\n${reminder}` };
+  }
+
   return {
     system, systemStatic, systemDynamic, messages: history, windowStart,
     debug: {
@@ -291,4 +298,19 @@ export function stripNamePrefix(text, name) {
   if (!name) return text;
   const re = new RegExp('^\\s*(\\*\\*)?' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\*\\*)?\\s*[:：]\\s*');
   return text.replace(re, '');
+}
+
+/** 답변 길이 설정 → 문구 */
+export const LENGTHS = {
+  short: { label: '짧게', rule: '1~2문단(약 300자 이내). 가벼운 대화는 한두 문장' },
+  normal: { label: '보통', rule: '2~3문단 이내(약 600자 이내). 가벼운 대화는 한두 문장' },
+  long: { label: '길게', rule: '3~5문단(약 1200자 이내)' },
+};
+/** 마지막 메시지 뒤에 붙는 형식 확인 문구 (AI에게만 보임) */
+export function replyReminder({ ensemble = false, maxSpeakers = 3, length = 'normal', narrator = false } = {}) {
+  const len = (LENGTHS[length] || LENGTHS.normal).rule;
+  const parts = [`길이: ${len}, 문장은 끝까지 맺기`, '행동·표정·생각은 *별표*, 대사는 따옴표 없이', '이름 머리말·제목·해설 금지', '{{user}}의 말과 행동은 쓰지 않기'];
+  if (ensemble) parts.unshift(`말할 인물(최대 ${maxSpeakers}명)마다 "@이름" 줄로 시작`);
+  if (narrator) parts.splice(1, 1, '장면은 *별표* 지문, 인물 대사는 새 줄에 [이름] 대사');
+  return `(응답 형식 확인 — ${parts.join(' / ')})`;
 }

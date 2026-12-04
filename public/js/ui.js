@@ -3,6 +3,7 @@
 // =============================================================
 import { esc } from './utils.js';
 import { cachedImageURL } from './store.js';
+import { sfx } from './audio.js';
 
 // ---------- 아이콘 (선 아이콘, 24x24) ----------
 const P = {
@@ -37,6 +38,9 @@ const P = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   check: '<path d="m5 12 5 5L20 7"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  volume: '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
+  mute: '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   moon: '<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -85,6 +89,7 @@ export function toast(message, type = 'info', ms = 3200) {
   if (!wrap) { wrap = document.createElement('div'); wrap.id = 'toasts'; document.body.appendChild(wrap); }
   const el = document.createElement('div');
   el.className = `toast toast-${type}`;
+  if (type === 'error') sfx('error');
   el.setAttribute('role', 'status');
   el.textContent = message;
   wrap.appendChild(el);
@@ -110,6 +115,7 @@ export function modal({ title = '', body = '', actions = [], wide = false, onMou
       </div>`;
     document.body.appendChild(back);
     requestAnimationFrame(() => back.classList.add('show'));
+    sfx('open');
     let done = false;
     const close = (val = null) => {
       if (done) return; done = true;

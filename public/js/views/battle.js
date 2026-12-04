@@ -6,6 +6,7 @@ import { esc } from '../utils.js';
 import { Battle } from '../game/combat.js';
 import { game, stats, saveGame, knownSkills, inventoryList } from '../game/state.js';
 import { item, chapter } from '../game/content.js';
+import { sfx, setScene, currentTrack } from '../audio.js';
 
 const KIND = { undead: '망령', beast: '야수', human: '인간', arcane: '마력체' };
 
@@ -17,6 +18,10 @@ export function openBattle(mon, { onEnd } = {}) {
   if (!mon) { toast('싸울 상대가 없습니다.', 'info'); return; }
   if (game().hp <= 0) { toast('체력이 없습니다. 휴식하거나 물약을 마시세요.', 'error'); return; }
   const b = new Battle(mon);
+  // 전투 음악 (끝나면 원래 곡으로)
+  const prevTrack = currentTrack();
+  setScene(mon.boss ? 'boss' : 'battle');
+  sfx('battleStart');
   const back = document.createElement('div');
   back.className = 'modal-back battle-back show';
   back.innerHTML = `<div class="battle ${mon.boss ? 'boss' : ''}" role="dialog" aria-label="전투"></div>`;
@@ -74,13 +79,19 @@ export function openBattle(mon, { onEnd } = {}) {
     return `<div class="b-result"><h3>도망쳤다</h3><button class="btn primary" data-close>계속</button></div>`;
   };
 
+  const LOG_SFX = { crit: 'crit', hit: 'hit', hurt: 'enemyHit', magic: 'magic', heal: 'heal', ally: 'hit', warn: 'miss', win: 'victory', lose: 'defeat' };
   const step = async (act, arg) => {
+    const before = b.log.length;
     b.act(act, arg);
+    // 이번 턴에 일어난 일마다 효과음 (조금씩 간격을 두고)
+    b.log.slice(before).forEach((l, i) => setTimeout(() => sfx(act === 'defend' && i === 0 ? 'guard' : (LOG_SFX[l.kind] || 'hit')), i * 260));
+    if (b.over === 'win' && (b.result?.ups || b.result?.chapterUp)) setTimeout(() => sfx(b.result.chapterUp ? 'chapter' : 'levelUp'), 1200);
     draw();
     if (b.over) await saveGame();
   };
   const close = async () => {
     back.remove();
+    if (prevTrack) import('../audio.js').then((a) => a.playTrack(prevTrack));
     await saveGame();
     onEnd?.(b);
   };

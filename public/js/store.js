@@ -66,8 +66,10 @@ export const DEFAULT_SETTINGS = {
     maxRetrieved: 6,
   },
   lorebook: { scanDepth: 4, budgetTokens: 1000 },
-  prompt: { main: DEFAULT_MAIN_PROMPT, extra: '' },
+  prompt: { main: DEFAULT_MAIN_PROMPT, extra: '', length: 'normal', reminder: true }, // length: 답변 길이(short|normal|long), reminder: 마지막 메시지에 형식 확인 문구 붙이기
   // 0 = 제한 없음. monthlyBudgetUSD는 예전 버전 호환용 (원화 예산이 있으면 원화 우선)
+  // 소리: 배경음악·효과음 (audio.js)
+  audio: { on: true, master: 0.8, bgm: 0.45, sfx: 0.7, track: 'auto', typing: true },
   limits: { dailyRequests: 0, monthlyBudgetUSD: 0, monthlyBudgetKRW: 0, krwPerUsd: 1450, fallback: { providerId: '', model: '' } },
   proxy: { url: '/api/llm', token: '' },
   sync: { lastPush: 0, lastPull: 0 },

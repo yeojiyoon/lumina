@@ -13,6 +13,14 @@ function cors(res) {
   res.setHeader('access-control-allow-methods', 'GET,POST,OPTIONS');
 }
 
+const MESSY = {
+  1: '카야: *씩 웃으며* "그래, 가 보자!"\n\n카야는 앞장서서 걸어갔다. 그녀의 붉은 머리가 노을빛에 반짝였다.\n\n"여기가 아스트라리움이야. 생각보다 크지?"\n\n**카야가 뒤를 돌아보며 손짓한다.** 빨리 와!',
+  2: '## 학원 정문\n---\n**카야 렌:** 야, 너! *손가락으로 당신을 가리킨다*\n\n(이 녀석, 진짜 길 잃은 거 맞네…)\n\n"내가 안내해 줄게. 대신 나중에 밥 사."\n\n(OOC: 다음 장면에서 루시앙이 등장할 수 있습니다)\n\n그리고 이야기는 계속된다.',
+  3: '*바람이 분다. 학원의 종이 낮게 울린다.*\n[경비병] "신입생은 저쪽으로."\n[카야] 야, 가자! 늦겠다!\n**루시앙 드 라벨**: …시끄럽군. *책을 덮는다*',
+  4: '카야: *하품하며* 졸려…\n루시앙: 수업 중이다. 조용히 해.\n카야: 쳇, 깐깐하긴.',
+  5: '운명의 서술자: *마차가 멈춘다. 절벽 위의 학원이 보인다.*\n\n마부가 문을 열었다. "도착했습니다, 손님."\n\n[카야] "어이, 신입생!"',
+};
+
 function replyFor(body, sys) {
   counter++;
   if (/기록 담당자/.test(sys)) {
@@ -27,6 +35,9 @@ function replyFor(body, sys) {
   const msgs = body.messages || body.contents || [];
   const last = msgs[msgs.length - 1];
   const lastText = last?.content ?? last?.parts?.[0]?.text ?? '';
+  // 형식을 어긴 "Gemini 같은" 응답 (#messy1 ~ #messy5)
+  const messy = String(lastText).match(/#messy(\d)/);
+  if (messy) return MESSY[+messy[1]] || MESSY[1];
   let tags = '';
   if (/고마워|좋아해/.test(lastText)) tags += '\n[[호감 +3]]';
   if (/벨, 칭찬/.test(lastText)) tags += '\n[[호감 벨 +2]]';

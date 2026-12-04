@@ -2,6 +2,7 @@
 // views/sidebar.js — 왼쪽 채팅방 목록 (검색, 정렬, 고정)
 // 모바일에서는 첫 화면(홈)으로 전체 화면에 표시된다.
 // =============================================================
+import { audioSettings, applyVolumes, sfx } from '../audio.js';
 import * as store from '../store.js';
 import { icon, avatarHTML, popupMenu, promptDialog, confirmDialog, toast } from '../ui.js';
 import { esc, formatTime } from '../utils.js';
@@ -22,6 +23,7 @@ export async function renderSidebar(el, { activeChatId = null, refreshOnly = fal
     el.innerHTML = `
       <div class="side-head">
         <a href="#/" class="brand"><span class="brand-logo"></span><span class="brand-text">LUMINA<small>황혼의 아스트라리움</small></span></a>
+        <button class="icon-btn sound-btn" id="sound-toggle" title="소리 켜기/끄기" data-sfx="">${icon(audioSettings().on ? 'volume' : 'mute', 18)}</button>
         <a href="#/new-chat" class="btn primary sm" title="새 이야기">${icon('plus', 18)}<span>새 이야기</span></a>
       </div>
       <a href="#/hero" class="hud" id="side-hud"></a>
@@ -44,6 +46,14 @@ export async function renderSidebar(el, { activeChatId = null, refreshOnly = fal
     el.querySelector('.sort').value = state.sort;
     el.querySelector('input[type=search]').addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
     el.querySelector('.sort').addEventListener('change', (e) => { state.sort = e.target.value; renderList(); });
+    // 소리 켜기/끄기 (설정 › 소리에서 음량 조절)
+    el.querySelector('#sound-toggle').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const on = !audioSettings().on;
+      await store.saveSettings({ audio: { ...audioSettings(), on } });
+      applyVolumes(); if (on) sfx('notify');
+      btn.innerHTML = icon(on ? 'volume' : 'mute', 18);
+    });
   }
   el.querySelectorAll('.side-nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === lastTab));
   drawHud(el);

@@ -1,6 +1,7 @@
 // =============================================================
 // views/hero.js — 모험가: 능력치, 장비, 소지품, 냉화 기술, 이야기 기록(장), 진행 초기화
 // =============================================================
+import { sfx } from '../audio.js';
 import * as store from '../store.js';
 import { icon, toast, confirmDialog, avatarHTML } from '../ui.js';
 import { esc } from '../utils.js';
@@ -75,9 +76,9 @@ export async function render(el) {
       </section>
       <div class="danger-zone"><span></span><button class="btn danger ghost" id="reset">${icon('refresh', 16)} 모험 처음부터 (진행 초기화)</button></div>
     </div>`;
-    el.querySelectorAll('[data-equip]').forEach((b) => b.onclick = async () => { equipItem(b.dataset.equip); await saveGame(); draw(); });
+    el.querySelectorAll('[data-equip]').forEach((b) => b.onclick = async () => { equipItem(b.dataset.equip); sfx('equip'); await saveGame(); draw(); });
     el.querySelectorAll('[data-unequip]').forEach((b) => b.onclick = async () => { unequip(b.dataset.unequip); await saveGame(); draw(); });
-    el.querySelectorAll('[data-use]').forEach((b) => b.onclick = async () => { const it = useItem(b.dataset.use); if (it) { toast(`${it.name} 사용.`, 'success', 1500); await saveGame(); draw(); } });
+    el.querySelectorAll('[data-use]').forEach((b) => b.onclick = async () => { const it = useItem(b.dataset.use); if (it) { sfx('heal'); toast(`${it.name} 사용.`, 'success', 1500); await saveGame(); draw(); } });
     el.querySelector('#reset').onclick = async () => {
       if (!(await confirmDialog('레벨, 코인, 소지품, 호감도, 만난 인물, 이야기 진행이 모두 처음으로 돌아갑니다.\n대화 기록과 직접 만든 캐릭터는 남습니다. 계속할까요?', { danger: true, okLabel: '초기화' }))) return;
       await resetGame();

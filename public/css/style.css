@@ -835,3 +835,6 @@ button.fx.battle { cursor: pointer; color: #fff; background: color-mix(in srgb, 
 .choice b { display: flex; align-items: center; gap: 6px; color: var(--accent); }
 .choice span { font-size: .86em; color: var(--text-2); }
 .onboard-alt { text-align: center; margin-top: 6px; }
+.track-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.side-head .sound-btn { margin-left: auto; color: var(--accent); opacity: .85; }
+.side-head .brand { min-width: 0; }

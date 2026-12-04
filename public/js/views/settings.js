@@ -14,6 +14,8 @@ import { priceKey } from '../tokens.js';
 import { downloadBackup, restoreBackup, importChatFile } from '../importexport.js';
 import { pushToCloud, pullFromCloud, cloudInfo } from '../sync.js';
 import { accountCardHTML, bindAccountCard } from './account-ui.js';
+import { LENGTHS } from '../prompt.js';
+import { audioSettings, applyVolumes, TRACKS, playTrack, previewTrack, sfx, SFX_NAMES, currentTrack } from '../audio.js';
 import { setPin, disableLock } from '../lock.js';
 import * as db from '../db.js';
 import { navigate } from '../main.js';
@@ -22,7 +24,7 @@ export const APP_VERSION = '1.0.0';
 
 const TABS = [
   ['api', 'API 연결', 'key'], ['gen', '생성 옵션', 'sparkle'], ['memory', '메모리·로어북', 'brain'],
-  ['look', '화면', 'palette'], ['usage', '사용량·비용', 'chart'], ['data', '데이터 · 로그인', 'database'],
+  ['look', '화면', 'palette'], ['sound', '소리', 'music'], ['usage', '사용량·비용', 'chart'], ['data', '데이터 · 로그인', 'database'],
   ['privacy', '개인정보·보안', 'shield'], ['about', '앱 정보·설치', 'info'],
 ];
 
@@ -44,7 +46,7 @@ export async function render(el, [tab]) {
       </div>
     </div>`;
   const body = el.querySelector('#sbody');
-  await ({ api: apiTab, gen: genTab, memory: memoryTab, look: lookTab, usage: usageTab, data: dataTab, privacy: privacyTab, about: aboutTab })[tab](body);
+  await ({ api: apiTab, gen: genTab, memory: memoryTab, look: lookTab, sound: soundTab, usage: usageTab, data: dataTab, privacy: privacyTab, about: aboutTab })[tab](body);
 }
 
 // =============================================================
@@ -220,6 +222,14 @@ function genTab(body) {
       <label class="check"><input type="checkbox" id="g-stream" ${g.stream !== false ? 'checked' : ''}> 스트리밍 (글자가 실시간으로 표시됨)</label>
     </section>
     <section class="card">
+      <h3>답변 길이 · 형식</h3>
+      <label class="field"><span>답변 길이</span><select id="p-length">
+        ${Object.entries(LENGTHS).map(([k, v]) => `<option value="${k}" ${(s.prompt.length || 'normal') === k ? 'selected' : ''}>${esc(v.label)} — ${esc(v.rule)}</option>`).join('')}
+      </select><small>문장 중간에 자르지 않고, AI에게 이 길이로 쓰도록 요청합니다. Gemini처럼 말이 많은 모델은 "짧게"를 추천해요.</small></label>
+      <label class="check"><input type="checkbox" id="p-reminder" ${s.prompt.reminder !== false ? 'checked' : ''}> 매번 형식 확인 문구 붙이기 (권장 · 약 60토큰)</label>
+      <p class="muted small">AI는 앞쪽의 긴 지침보다 가장 마지막 지시를 잘 따릅니다. 내 메시지 끝에 "길이 / *지문* / 따옴표 없는 대사 / 이름 머리말 금지"를 짧게 덧붙여 형식이 무너지는 것을 막습니다 (화면에는 안 보임). 그래도 어긴 부분은 앱이 표시할 때 자동으로 고칩니다.</p>
+    </section>
+    <section class="card">
       <h3>컨텍스트와 비용 관리</h3>
       <p class="muted small">AI에게 매번 전체 대화를 보내지 않고, 아래 예산 안에서 최근 대화만 보냅니다. 오래된 대화는 요약/기억으로 대체됩니다.</p>
       <div class="row2">
@@ -241,7 +251,7 @@ function genTab(body) {
     const gen = {};
     body.querySelectorAll('[data-n]').forEach((i) => { gen[i.dataset.n] = +i.value; });
     gen.stream = body.querySelector('#g-stream').checked;
-    await store.saveSettings({ gen, prompt: { main: body.querySelector('#p-main').value, extra: body.querySelector('#p-extra').value } });
+    await store.saveSettings({ gen, prompt: { main: body.querySelector('#p-main').value, extra: body.querySelector('#p-extra').value, length: body.querySelector('#p-length').value, reminder: body.querySelector('#p-reminder').checked } });
     toast('저장했습니다.', 'success');
   };
 }
@@ -627,6 +637,53 @@ function privacyTab(body) {
 // =============================================================
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+
+// ---------- 소리 ----------
+const SFX_LABEL = { click: '버튼', tab: '탭 이동', open: '창 열기', page: '책장', send: '보내기', receive: '답장 도착', swipe: '버전 넘기기', coin: '코인', buy: '구매', gift: '선물',
+  affUp: '호감도 상승', affDown: '호감도 하락', skill: '기술 습득', levelUp: '레벨 업', item: '아이템', equip: '장비', travel: '이동', battleStart: '전투 시작', hit: '공격',
+  crit: '치명타', miss: '빗나감', magic: '마법', heal: '회복', guard: '방어', enemyHit: '피격', victory: '승리', defeat: '패배', error: '오류', notify: '알림', sync: '동기화',
+  chapter: '새로운 장', unlock: '새 인물', close: '창 닫기', tick: '글자 소리' };
+async function soundTab(body) {
+  const a = audioSettings();
+  const pct = (v) => Math.round(v * 100);
+  body.innerHTML = `
+    <section class="card">
+      <h3>${icon('music', 18)} 배경음악 · 효과음</h3>
+      <p class="muted small">음원 파일 없이 기기에서 실시간으로 만들어 내는 음악이라 데이터를 쓰지 않습니다. 장소·화면·전투에 따라 곡이 자동으로 바뀌어요. 휴대폰이 무음 모드면 소리가 나지 않을 수 있습니다.</p>
+      <label class="switch"><input type="checkbox" id="au-on" ${a.on ? 'checked' : ''}><span>소리 켜기</span></label>
+      <label class="field"><span>전체 음량 <b id="v-master">${pct(a.master)}%</b></span><input type="range" id="au-master" min="0" max="1" step="0.05" value="${a.master}"></label>
+      <label class="field"><span>배경음악 <b id="v-bgm">${pct(a.bgm)}%</b></span><input type="range" id="au-bgm" min="0" max="1" step="0.05" value="${a.bgm}"></label>
+      <label class="field"><span>효과음 <b id="v-sfx">${pct(a.sfx)}%</b></span><input type="range" id="au-sfx" min="0" max="1" step="0.05" value="${a.sfx}"></label>
+      <label class="switch"><input type="checkbox" id="au-typing" ${a.typing !== false ? 'checked' : ''}><span>답장이 써지는 동안 작은 글자 소리</span></label>
+    </section>
+    <section class="card">
+      <h3>배경음악 선택</h3>
+      <label class="field"><span>곡</span><select id="au-track">
+        <option value="auto" ${a.track === 'auto' ? 'selected' : ''}>자동 (장소·상황에 맞게)</option>
+        <option value="off" ${a.track === 'off' ? 'selected' : ''}>배경음악 끄기</option>
+        ${Object.entries(TRACKS).map(([k, t]) => `<option value="${k}" ${a.track === k ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+      </select></label>
+      <p class="muted small">지금 재생 중: <b id="au-now">${esc(TRACKS[currentTrack()]?.name || '없음 (화면을 한 번 누르면 시작)')}</b></p>
+      <div class="track-list">${Object.entries(TRACKS).map(([k, t]) => `<button class="btn sm" data-preview="${k}" data-sfx="">${icon('play', 14)} ${esc(t.name)}</button>`).join('')}</div>
+      <p class="muted small">미리 듣기를 누르면 그 곡이 재생되고, 다른 화면으로 가면 다시 자동 선택으로 돌아갑니다.</p>
+    </section>
+    <section class="card">
+      <h3>효과음 들어 보기</h3>
+      <div class="track-list">${SFX_NAMES.filter((n) => n !== 'tick').map((n) => `<button class="btn sm" data-try="${n}" data-sfx="">${esc(SFX_LABEL[n] || n)}</button>`).join('')}</div>
+    </section>`;
+  const save = async (patch) => { await store.saveSettings({ audio: { ...audioSettings(), ...patch } }); applyVolumes(); };
+  body.querySelector('#au-on').onchange = (e) => save({ on: e.target.checked });
+  body.querySelector('#au-typing').onchange = (e) => save({ typing: e.target.checked });
+  for (const k of ['master', 'bgm', 'sfx']) {
+    const r = body.querySelector('#au-' + k);
+    r.oninput = () => { body.querySelector('#v-' + k).textContent = pct(+r.value) + '%'; store.settings().audio = { ...audioSettings(), [k]: +r.value }; applyVolumes(); };
+    r.onchange = () => save({ [k]: +r.value });
+  }
+  const now = () => setTimeout(() => { const el = body.querySelector('#au-now'); if (el) el.textContent = TRACKS[currentTrack()]?.name || '없음'; }, 100);
+  body.querySelector('#au-track').onchange = async (e) => { await save({ track: e.target.value }); playTrack(e.target.value === 'auto' ? 'title' : e.target.value); now(); };
+  body.querySelectorAll('[data-preview]').forEach((b) => b.onclick = () => { previewTrack(b.dataset.preview); now(); });
+  body.querySelectorAll('[data-try]').forEach((b) => b.onclick = () => sfx(b.dataset.try));
+}
 
 function aboutTab(body) {
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;

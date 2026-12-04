@@ -22,6 +22,8 @@ import { findMonster } from '../game/combat.js';
 import { item as getItem } from '../game/content.js';
 import { pickModelSheet } from './model-sheet.js';
 import { splitEnsemble, speakersOf } from '../ensemble.js';
+import { sfx, setScene, audioSettings } from '../audio.js';
+import { normalizeReply } from '../format.js';
 import { formatKRW, budgetStatus } from '../budget.js';
 
 const PAGE = 80;
@@ -125,6 +127,12 @@ export async function render(el, [chatId]) {
     return avatarHTML(c?.avatar, c?.name || '?', 38);
   }
 
+  /** 화면 표시용 형식 보정 (AI 응답만, 원문은 그대로 둠) */
+  function tidy(text, m) {
+    if (m.role !== 'assistant') return text;
+    try { return normalizeReply(text, { speaker: charById(m.characterId), characters: S.characters, ensemble: !!m.ensemble }); } catch { return text; }
+  }
+
   /** 서술자(이야기 모드)의 응답인지 — 서술자 메시지는 책 페이지처럼, 인물 대사는 이름표로 구분해 표시 */
   const isNarr = (m) => m.role === 'assistant' && !!charById(m.characterId)?.narrator;
 
@@ -160,7 +168,7 @@ export async function render(el, [chatId]) {
       ${ens ? '' : `<div class="msg-av">${avatarOf(m)}</div>`}
       <div class="msg-body">
         ${ens ? (m.hidden ? '<div class="msg-name"><i class="tag">AI 제외</i></div>' : '') : `<div class="msg-name"><b>${esc(nameOf(m))}</b><time>${formatTime(cur.createdAt || m.createdAt)}</time>${m.hidden ? '<i class="tag">AI 제외</i>' : ''}</div>`}
-        <div class="msg-content md">${ens ? renderEnsemble(stripTags(cur.content), cur.createdAt || m.createdAt) : (narr ? renderNarration : renderMarkdown)(stripTags(cur.content))}</div>
+        <div class="msg-content md">${ens ? renderEnsemble(tidy(stripTags(cur.content), m), cur.createdAt || m.createdAt) : (narr ? renderNarration : renderMarkdown)(tidy(stripTags(cur.content), m))}</div>
         ${effectChips(cur.meta?.effects, m.id)}
         <div class="msg-foot">
           ${showSwipe ? `<span class="swipe">
@@ -242,6 +250,7 @@ export async function render(el, [chatId]) {
   });
 
   async function afterSwipeChange(m) {
+    sfx('swipe');
     if (syncMessageEffects(m)) await saveGame();
     await store.saveMessage(m); replaceMsg(m); updatePreview(); drawHeader();
   }
@@ -336,7 +345,9 @@ export async function render(el, [chatId]) {
 
   async function updatePreview() {
     const last = S.messages[S.messages.length - 1];
-    S.chat.preview = last ? store.msgText(last).replace(/[*_~`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    // 미리보기: 여러 인물 응답의 "@이름" 줄은 "이름:"으로, [[신호]]는 지움
+    const pv = last ? stripTags(store.msgText(last)).replace(/^\s*[@＠]\s*(.+?)\s*$/gm, '$1:') : '';
+    S.chat.preview = pv.replace(/[*_~`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
     await store.save('chats', S.chat);
   }
 
@@ -371,6 +382,7 @@ export async function render(el, [chatId]) {
     const text = input.value.trim();
     if (text) {
       const m = store.newMessage({ chatId: S.chat.id, role: 'user', personaId: S.persona?.id || '', swipes: [{ content: text, createdAt: Date.now() }] });
+      sfx('send');
       await store.saveMessage(m);
       S.messages.push(m);
       input.value = ''; sessionStorage.removeItem(draftKey); fit();
@@ -457,7 +469,8 @@ export async function render(el, [chatId]) {
       let shown = ensemble ? stripTags(acc) : stripTags(stripNamePrefix(stripNamePrefix(acc, sp.name), sp.raw?.aliases?.[0] || ''));
       const c = node()?.querySelector('.msg-content');
       const full = baseText + (baseText && shown && !/^\s/.test(shown) ? (ensemble ? '\n' : ' ') : '') + shown;
-      if (c) c.innerHTML = (ensemble ? renderEnsemble(full, m.createdAt, true) : (sp.narrator ? renderNarration : renderMarkdown)(full)) + '<span class="caret"></span>';
+      const shownFull = normalizeReply(full, { speaker: sp, characters: S.characters, ensemble });
+      if (c) c.innerHTML = (ensemble ? renderEnsemble(shownFull, m.createdAt, true) : (sp.narrator ? renderNarration : renderMarkdown)(shownFull)) + '<span class="caret"></span>';
       scrollBottom();
     };
 
@@ -471,7 +484,7 @@ export async function render(el, [chatId]) {
         providerId: gen.providerId, model: gen.model, temperature: gen.temperature, maxTokens: gen.maxTokens, topP: gen.topP,
         system: prompt.system, systemStatic: prompt.systemStatic, systemDynamic: prompt.systemDynamic,
         messages: prompt.messages, signal: ac.signal, kind: 'chat', chatId: S.chat.id,
-        onDelta: (t) => { acc += t; if (!raf) raf = requestAnimationFrame(paint); },
+        onDelta: (t) => { acc += t; if (!raf) raf = requestAnimationFrame(paint); if (audioSettings().typing !== false) sfx('tick'); },
       });
     } catch (e) { error = e; }
     if (raf) cancelAnimationFrame(raf);
@@ -485,6 +498,8 @@ export async function render(el, [chatId]) {
     text = text.replace(/^\s+/, '');
     // 최대 출력에 걸려 문장 중간에 끊겼으면 마지막으로 끝난 문장까지만 남김
     if (result?.truncated && mode !== 'continue') text = trimToSentence(text);
+    // 형식 보정해서 저장 (다음 대화에서 AI가 올바른 형식을 보고 따라 하도록)
+    if (mode !== 'continue') text = normalizeReply(text, { speaker: sp, characters: S.characters, ensemble });
 
     // 게임 신호 처리 (호감도, 코인, 전투) — 추가 AI 호출 없음
     // 여러 인물 응답: 호감도 신호의 기본 대상은 처음 말한 인물
@@ -511,6 +526,16 @@ export async function render(el, [chatId]) {
       if (!target) { S.messages.pop(); node()?.remove(); }
       else if (mode !== 'continue') { m.swipes.pop(); m.swipeIndex = m.swipes.length - 1; replaceMsg(m); }
     } else {
+      sfx('receive');
+      // 게임 효과음: 호감도·코인·기술·새 인물
+      const fxs = [];
+      for (const e of effects) {
+        if (e.type === 'aff') fxs.push(e.delta >= 0 ? 'affUp' : 'affDown');
+        if (e.type === 'coin') fxs.push(e.n >= 0 ? 'coin' : 'buy');
+        if (e.type === 'skill') fxs.push('skill');
+      }
+      if (met.length) fxs.push('unlock');
+      [...new Set(fxs)].forEach((n, i) => setTimeout(() => sfx(n), 500 + i * 450));
       if (syncMessageEffects(m) || met.length) await saveGame();
       if (met.length) toast(`새로운 인물을 알게 되었다: ${met.join(', ')}`, 'success', 3000);
       const learned = effects.find((e) => e.type === 'skill');
@@ -670,6 +695,7 @@ export async function render(el, [chatId]) {
     if (!ok || !pickI) return;
     const target = targets.find((c) => c.id === pickT);
     const r = giveGift(rawId(target.id), pickI);
+    sfx('gift');
     if (!r) return;
     await saveGame();
     const it = getItem(pickI);

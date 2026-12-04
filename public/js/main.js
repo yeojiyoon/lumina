@@ -1,6 +1,7 @@
 // =============================================================
 // main.js — 앱 시작점: 데이터 불러오기, 테마 적용, 화면 전환(라우터), PWA 등록
 // =============================================================
+import { initAudio, setScene } from './audio.js';
 import * as account from './account.js';
 import { connectHandlers, loginDialog } from './views/account-ui.js';
 import * as store from './store.js';
@@ -60,6 +61,10 @@ async function route() {
   document.body.classList.toggle('at-home', !!r.home);
   document.body.classList.toggle('in-chat', !!r.chat);
   renderTabbar(r.tab || (r.home ? 'chats' : r.chat ? 'chats' : ''));
+  // 화면·장소에 맞는 배경음악
+  const scene = r.home ? 'home' : r.chat ? 'chat' : path.startsWith('/map') ? 'map' : path.startsWith('/shop') ? 'shop'
+    : path.startsWith('/codex') || path.startsWith('/world') ? 'codex' : r.tab === 'people' ? 'people' : r.tab === 'hero' ? 'hero' : '';
+  if (scene) setScene(scene, { region: game().location });
   renderSidebar(document.getElementById('sidebar'), { activeChatId: r.chat ? params[0] : null, tab: r.tab });
 
   try { cleanup?.(); } catch (e) { console.error(e); }
@@ -134,6 +139,7 @@ async function boot() {
     await loadGame();
     await loadMods();
     await account.init();
+    initAudio();
   } catch (e) {
     document.getElementById('boot')?.remove();
     document.getElementById('main').innerHTML = `<div class="page"><div class="empty"><h3>데이터를 불러오지 못했습니다</h3><p>${e.message}</p><p class="muted">시크릿 모드이거나 브라우저 저장소가 꺼져 있으면 앱을 사용할 수 없습니다.</p></div></div>`;

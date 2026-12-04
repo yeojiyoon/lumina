@@ -2,6 +2,7 @@
 // views/map.js — 대륙 지도: 이동, 탐험(무작위 사건/전투), 보스, 휴식, 상점, 주변 인물
 // 모두 기기 안에서 계산 (AI 호출 없음)
 // =============================================================
+import { sfx } from '../audio.js';
 import * as store from '../store.js';
 import { icon, toast, avatarHTML, confirmDialog } from '../ui.js';
 import { esc } from '../utils.js';
@@ -162,12 +163,12 @@ export async function talkTo(charId) {
 async function action(el, r, a) {
   const g = game();
   if (a === 'travel') {
-    if (travel(r.id)) { await saveGame(); toast(`${r.name}(으)로 이동했다.`, 'success'); el.__redraw(); log(el, esc(r.flavor[Math.floor(Math.random() * r.flavor.length)])); }
+    if (travel(r.id)) { sfx('travel'); await saveGame(); toast(`${r.name}(으)로 이동했다.`, 'success'); el.__redraw(); log(el, esc(r.flavor[Math.floor(Math.random() * r.flavor.length)])); }
     return;
   }
   if (a === 'rest') {
     if (r.rest && g.coins < r.rest) { toast('코인이 부족하다.', 'error'); return; }
-    addCoins(-(r.rest || 0));
+    addCoins(-(r.rest || 0)); sfx('heal');
     const s = stats(); g.hp = s.maxHp; g.mp = s.maxMp;
     await saveGame(); el.__redraw();
     log(el, r.hub ? '기숙사의 딱딱한 침대에서 잠이 들었다. 몸이 개운하다.' : '여관의 따뜻한 수프와 침대. 체력이 모두 회복되었다.');
@@ -240,7 +241,7 @@ async function explore(el, r) {
   }
   if (r2 < 0.55) {
     const n = Math.round(r.level * (3 + Math.random() * 4) + 5);
-    addCoins(n); await saveGame(); drawHud(el);
+    addCoins(n); sfx('coin'); await saveGame(); drawHud(el);
     log(el, `${esc(r.flavor[Math.floor(Math.random() * r.flavor.length)])} 바닥에서 ${icon('coin', 13)} ${n}코인을 주웠다.`);
     return;
   }

@@ -3,12 +3,12 @@
 // 앱 파일은 항상 서버의 최신 버전을 먼저 받아오고, 인터넷이 없을 때만 저장된 사본을 씁니다.
 // 큰 업데이트를 배포할 때 VERSION을 올리면 사용자에게 "새 버전" 안내가 표시됩니다. (사용자 데이터는 지워지지 않음)
 // =============================================================
-const VERSION = 'lumina-v2.5.0';
+const VERSION = 'lumina-v2.6.0';
 const CORE = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/db.js', 'js/store.js', 'js/utils.js', 'js/ui.js', 'js/theme.js', 'js/lock.js',
   'js/markdown.js', 'js/tokens.js', 'js/providers.js', 'js/llm.js', 'js/prompt.js', 'js/memory.js',
-  'js/forms.js', 'js/modelpicker.js', 'js/budget.js', 'js/ensemble.js', 'js/account.js', 'js/importexport.js', 'js/sync.js',
+  'js/forms.js', 'js/modelpicker.js', 'js/budget.js', 'js/ensemble.js', 'js/account.js', 'js/audio.js', 'js/format.js', 'js/importexport.js', 'js/sync.js',
   'js/views/sidebar.js', 'js/views/home.js', 'js/views/chat.js', 'js/views/chat-panels.js', 'js/views/newchat.js',
   'js/views/characters.js', 'js/views/character-edit.js', 'js/views/worlds.js', 'js/views/world-edit.js',
   'js/views/personas.js', 'js/views/persona-edit.js', 'js/views/settings.js', 'js/views/model-sheet.js', 'js/views/account-ui.js',
