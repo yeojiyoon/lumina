@@ -20,7 +20,7 @@ import { setPin, disableLock } from '../lock.js';
 import * as db from '../db.js';
 import { navigate } from '../main.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '2.8.0'; // 새 기능을 올릴 때마다 올림 (설정 › 앱 정보에서 확인)
 
 const TABS = [
   ['api', 'API 연결', 'key'], ['gen', '생성 옵션', 'sparkle'], ['memory', '메모리·로어북', 'brain'],

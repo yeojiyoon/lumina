@@ -114,15 +114,19 @@ function registerSW() {
       bar.querySelector('button').onclick = () => worker.postMessage('skipWaiting');
       document.body.appendChild(bar);
     };
-    if (reg.waiting && navigator.serviceWorker.controller) promptUpdate(reg.waiting);
+    // 예전 버전에서 "업데이트" 버튼을 안 눌러 대기 중인 새 버전이 있으면 바로 적용
+    if (reg.waiting) reg.waiting.postMessage('skipWaiting');
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) promptUpdate(w);
+        if (w.state === 'installed' && navigator.serviceWorker.controller) w.postMessage('skipWaiting');
       });
     });
-    // 앱을 열 때마다 업데이트 확인
-    setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
+    // 앱을 열 때, 다시 볼 때, 30분마다 새 버전 확인
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+    void promptUpdate;
   }).catch((e) => console.warn('서비스 워커 등록 실패', e));
   // 업데이트로 새 서비스 워커가 활성화되면 새 버전으로 다시 불러오기 (첫 설치 때는 제외)
   const hadController = !!navigator.serviceWorker.controller;
